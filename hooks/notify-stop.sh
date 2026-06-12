@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Claude Code Stop 훅: ① 로컬 알림(클릭→세션 포커스) ② Discord 리스트 누적
-# stdin: JSON { session_id, cwd, transcript_path, ... }
+# Claude Code 알림 훅 (Stop + Notification 공용)
+#   usage: notify-stop.sh [done|waiting]
+#   stdin: JSON { session_id, cwd, message, transcript_path, ... }
+#   ① 로컬 알림(클릭→세션 포커스)  ② Discord 리스트 누적
 
+MODE="${1:-done}"
 HOOKS_DIR="$HOME/.claude/hooks"
 input="$(cat)"
 
-# --- cwd / 프로젝트 / 브랜치 ---
-cwd="$(printf '%s' "$input" | /usr/bin/python3 -c 'import sys,json
-try: print(json.load(sys.stdin).get("cwd",""))
-except: pass' 2>/dev/null)"
-[ -z "$cwd" ] && cwd="$PWD"
+read_json() {
+  printf '%s' "$input" | /usr/bin/python3 -c "import sys,json
+try: print(json.load(sys.stdin).get('$1',''))
+except: pass" 2>/dev/null
+}
+
+cwd="$(read_json cwd)";        [ -z "$cwd" ] && cwd="$PWD"
+session="$(read_json session_id)"
+note="$(read_json message)"
 project="$(basename "$cwd")"
 branch="$(git -C "$cwd" branch --show-current 2>/dev/null)"
 when="$(date +%H:%M)"
@@ -27,8 +34,16 @@ else
   term="${TERM_PROGRAM:-terminal}"
 fi
 
-title="✅ ${project}${branch:+ · ${branch}}"
-msg="${term} 세션 완료 · ${when}"
+# --- 모드별 라벨 ---
+case "$MODE" in
+  waiting) icon="⏳"; state="${note:-입력/권한 대기}" ;;
+  *)       icon="✅"; state="세션 완료" ;;
+esac
+
+title="${icon} ${project}${branch:+ · ${branch}}"
+msg="${state} · ${term} · ${when}"
+# 세션마다 독립 알림 (같은 프로젝트 멀티탭이 서로 덮어쓰지 않도록)
+group="${session:-$cwd}-${MODE}"
 
 # --- ① 로컬 알림 (터미널별 클릭 동작) ---
 if command -v terminal-notifier >/dev/null 2>&1; then
@@ -36,23 +51,23 @@ if command -v terminal-notifier >/dev/null 2>&1; then
     iTerm2)
       guid="${ITERM_SESSION_ID##*:}"
       terminal-notifier -title "$title" -message "$msg" -sound default \
-        -group "$cwd" -execute "$HOOKS_DIR/focus-iterm.sh $guid"
+        -group "$group" -execute "$HOOKS_DIR/focus-iterm.sh $guid"
       ;;
     "VS Code")
       terminal-notifier -title "$title" -message "$msg" -sound default \
-        -group "$cwd" -activate "com.microsoft.VSCode"
+        -group "$group" -activate "com.microsoft.VSCode"
       ;;
     IntelliJ)
       # JediTerm 탭은 외부에서 지목 불가 → IDE 앱만 앞으로
       terminal-notifier -title "$title" -message "$msg" -sound default \
-        -group "$cwd" -activate "com.jetbrains.intellij"
+        -group "$group" -activate "com.jetbrains.intellij"
       ;;
     Terminal)
       terminal-notifier -title "$title" -message "$msg" -sound default \
-        -group "$cwd" -activate "com.apple.Terminal"
+        -group "$group" -activate "com.apple.Terminal"
       ;;
     *)
-      terminal-notifier -title "$title" -message "$msg" -sound default -group "$cwd"
+      terminal-notifier -title "$title" -message "$msg" -sound default -group "$group"
       ;;
   esac
 fi
@@ -61,7 +76,9 @@ fi
 hook_file="$HOME/.claude/discord-webhook.txt"
 if [ -f "$hook_file" ]; then
   url="$(tr -d '[:space:]' < "$hook_file")"
-  content="✅ **${project}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}"
+  extra=""
+  [ "$MODE" = "waiting" ] && [ -n "$note" ] && extra=" — ${note}"
+  content="${icon} **${project}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
   payload="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
   curl -s -X POST -H 'Content-Type: application/json' -d "$payload" "$url" >/dev/null 2>&1
 fi

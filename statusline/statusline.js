@@ -167,24 +167,16 @@ function readStdin() {
     changesStr = `(+${ins},-${del})`;
   }
 
-  // ── 레포줄(아래): 레포 브랜치 커밋  ……  (changes 는 공간 남을 때만 우측) ──
+  // ── 레포줄(아래): 레포 브랜치 커밋(남은 폭 채움) ──
   let line1;
   if (inGit) {
     const sep1 = " ", sep2 = " ";
-    const base = repoCell + sep1 + paint(branch, C.branch) + sep2;
-    const baseW = visW(repoName) + sep1.length + visW(branch) + sep2.length;
-    const MIN_GAP = 3; // 커밋과 changes 사이 최소 간격
-    if (changesStr && baseW + visW(commit) + MIN_GAP + visW(changesStr) <= W) {
-      // 공간 충분: 커밋 자연길이 + changes 우측정렬
-      line1 = align(base + paint(commit, C.commit), paint(changesStr, C.changes));
-    } else {
-      // 공간 부족: changes 생략, 커밋이 남은 폭 채우되 넘치면 …
-      const avail = W - baseW - 1;
-      let cm = commit;
-      if (avail > 1 && visW(cm) > avail) cm = truncW(cm, avail - 1) + "…";
-      else if (avail <= 1) cm = "";
-      line1 = base + (cm ? paint(cm, C.commit) : "");
-    }
+    const fixed = visW(repoName) + sep1.length + visW(branch) + sep2.length;
+    const avail = W - fixed - 1;
+    let cm = commit;
+    if (avail > 1 && visW(cm) > avail) cm = truncW(cm, avail - 1) + "…";
+    else if (avail <= 1) cm = "";
+    line1 = repoCell + sep1 + paint(branch, C.branch) + sep2 + (cm ? paint(cm, C.commit) : "");
   } else {
     line1 = paint(path.basename(cwd), C.repo);
   }
@@ -215,10 +207,27 @@ function readStdin() {
   }
   const right2 = sessionBar + "  " + contextBar;
 
-  let namePlain = d.session_name || "";
-  const availName = W - visW(right2) - 1;
-  if (availName > 1 && visW(namePlain) > availName) namePlain = truncW(namePlain, availName - 1) + "…";
-  const left2 = namePlain ? paint(namePlain, C.name) : "";
+  // 좌측 = 세션명 + (공간되면 git status). 공간 부족하면 status 가 가장 먼저 사라지고, 그래도 부족하면 세션명 …
+  const availLeft = W - visW(right2) - 1;
+  const realName = d.session_name || "";
+  const GAP = 2; // 세션명과 status 사이 간격
+  let left2;
+  if (realName) {
+    let nm = realName;
+    if (changesStr && visW(nm) + GAP + visW(changesStr) <= availLeft) {
+      left2 = paint(nm, C.name) + " ".repeat(GAP) + paint(changesStr, C.changes);
+    } else {
+      if (availLeft > 1 && visW(nm) > availLeft) nm = truncW(nm, availLeft - 1) + "…";
+      left2 = paint(nm, C.name);
+    }
+  } else if (changesStr && visW(changesStr) <= availLeft) {
+    left2 = paint(changesStr, C.changes); // 세션명 없으면 status 가 좌측을 채움
+  } else {
+    // 세션명도 status도 없을 때만: 바 좌측붙음 방지용 최소 fallback(모델명)
+    let fb = (d.model && (d.model.display_name || d.model.id)) || "";
+    if (availLeft > 1 && visW(fb) > availLeft) fb = truncW(fb, availLeft - 1);
+    left2 = fb ? paint(fb, C.dim) : "";
+  }
   const line2 = align(left2, right2);
 
   // 줄 위치 교체: 세션/지표 줄을 위로, 레포/git 줄을 아래로

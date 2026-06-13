@@ -191,15 +191,16 @@ function readStdin() {
 
   // ── 줄2: 세션명  ……  [변경] [세션바] [컨텍스트바] ──
   // 세션 바: rate_limits.five_hour (남은 사용량% + 리셋까지 HH:MM)
-  let sessionBar = bar(0, "세션리셋 ?", BAR.session);
+  let sessionBar = bar(0, "세션: ?", BAR.session);
   const fh = d.rate_limits && d.rate_limits.five_hour;
   if (fh && fh.used_percentage != null) {
     const remain = Math.max(0, 100 - Number(fh.used_percentage));
-    const txt = fh.resets_at ? hhmm(Number(fh.resets_at) * 1000 - Date.now()) : `${remain}%`;
-    sessionBar = bar(remain, `세션리셋 ${txt}`, BAR.session);
+    const mins = fh.resets_at ? Math.max(0, Math.round((Number(fh.resets_at) * 1000 - Date.now()) / 60000)) : null;
+    const txt = mins != null ? `${remain}%/${mins}m` : `${remain}%`;
+    sessionBar = bar(remain, `세션: ${txt}`, BAR.session);
   }
   // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
-  let contextBar = bar(0, "?", BAR.context);
+  let contextBar = bar(0, "토큰: ?", BAR.context);
   const cw = d.context_window;
   if (cw && cw.remaining_percentage != null) {
     const r = Number(cw.remaining_percentage);
@@ -210,7 +211,7 @@ function readStdin() {
     else if (typeof u === "number") used = u;
     const remTok = size ? (used ? Math.max(0, size - used) : Math.round(size * r / 100)) : null;
     const txt = (remTok != null && size) ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
-    contextBar = bar(r, `토큰 ${txt}`, BAR.context);
+    contextBar = bar(r, `토큰: ${txt}`, BAR.context);
   }
   const right2 = sessionBar + "  " + contextBar;
 

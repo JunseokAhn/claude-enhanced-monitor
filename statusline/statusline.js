@@ -46,12 +46,13 @@ function detectWidth() {
 const W = Math.max(20, detectWidth() - RIGHT_MARGIN);
 
 // ── 색/스타일 ────────────────────────────────────────────────
-const C = { repo: 37, branch: 170, commit: 250, changes: 179, name: 222, dim: 244 };
+const C = { repo: 37, branch: 170, commit: 238, changes: 179, name: 130, dim: 244 };
 const paint = (s, fg) => `${E}[1;38;5;${fg}m${s}${E}[0m`;
 const osc8 = (uri, text) => `${E}]8;;file://${uri}${E}\\${text}${E}]8;;${E}\\`;
 const BAR = {
-  context: { width: 12, fillBg: 24, emptyBg: 236, fillFg: 255, emptyFg: 250 }, // 파랑
-  session: { width: 18, fillBg: 22, emptyBg: 236, fillFg: 255, emptyFg: 250 }, // 초록
+  // 진행률 = 배경색 채움(채운 칸=fillBg, 빈 칸=emptyBg), 글씨는 흰색 균일
+  context: { width: 16, fillBg: 68, emptyBg: 18, fillFg: 255, emptyFg: 255 },  // 마나통: 연파랑68 / 진파랑18
+  session: { width: 18, fillBg: 167, emptyBg: 52, fillFg: 255, emptyFg: 255 }, // 체력통: 연빨강167 / 진빨강52
 };
 
 // ── 폭 계산(ANSI/OSC8 제거 + CJK 2칸) ────────────────────────
@@ -81,20 +82,30 @@ function align(left, right) {
 // ── 진행바(막대 위 텍스트) ───────────────────────────────────
 function bar(percent, text, st) {
   const w = st.width, p = Math.max(0, Math.min(100, percent));
-  const t = text.length > w ? text.slice(0, w) : text;
-  const pad = w - t.length, left = Math.floor(pad / 2);
-  const cells = (" ".repeat(left) + t + " ".repeat(pad - left)).split("");
-  const fill = Math.round((p / 100) * w);
-  let out = "";
-  for (let i = 0; i < w; i++) {
-    const bg = i < fill ? st.fillBg : st.emptyBg, fg = i < fill ? st.fillFg : st.emptyFg;
-    out += `${E}[48;5;${bg}m${E}[38;5;${fg}m${cells[i]}`;
+  // 한글 등 wide 글자 폭(visW) 기준으로 가운데 정렬
+  let t = visW(text) > w ? truncW(text, w) : text;
+  const pad = w - visW(t), left = Math.floor(pad / 2);
+  const disp = " ".repeat(left) + t + " ".repeat(pad - left);
+  const fillCols = Math.round((p / 100) * w);
+  // 진행률 = 배경색(채운 칸=fillBg, 빈 칸=emptyBg), 글씨는 흰색 균일
+  let out = "", col = 0;
+  for (const ch of disp) {
+    const cw = isWide(ch.codePointAt(0)) ? 2 : 1;
+    const bg = col < fillCols ? st.fillBg : st.emptyBg;
+    const fg = col < fillCols ? st.fillFg : st.emptyFg;
+    out += `${E}[48;5;${bg}m${E}[1;38;5;${fg}m${ch}`;
+    col += cw;
   }
   return out + `${E}[0m`;
 }
-function countdown(msLeft) {
+function hhmm(msLeft) {
   const m = Math.max(0, Math.round(msLeft / 60000));
-  return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m}m`;
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(Math.floor(m / 60))}:${p(m % 60)}`;
+}
+function fmtTokens(n) {
+  if (n >= 1e6) { const m = n / 1e6; return (m % 1 === 0 ? m : m.toFixed(1)) + "M"; }
+  return Math.round(n / 1000) + "k";
 }
 
 // ── git ──────────────────────────────────────────────────────
@@ -144,49 +155,71 @@ function readStdin() {
   const git = makeGit(cwd);
   const inGit = git("rev-parse --is-inside-work-tree") === "true";
 
-  // ── 줄1: 레포 / 브랜치 / 커밋  ……  변경 ──
-  let line1;
+  // ── git 정보(공통) ──
+  let repoCell = "", repoName = "", branch = "", commit = "", changesStr = "";
   if (inGit) {
     const { root, name } = repoInfo(cwd, git);
-    const branch = git("branch --show-current") || git("rev-parse --short HEAD") || "";
-    const commitFull = git("log -1 --pretty=%s") || "";
+    repoName = name;
+    repoCell = osc8(root, paint(name, C.repo));
+    branch = git("branch --show-current") || git("rev-parse --short HEAD") || "";
+    commit = git("log -1 --pretty=%s") || "";
     const { ins, del } = changeCounts(cwd, git);
-    const right = paint(`(+${ins},-${del})`, C.changes);
-    const sep1 = "   ", sep2 = "  ";
-    const repoCell = osc8(root, paint(name, C.repo));
-    const fixed = visW(name) + sep1.length + visW(branch) + sep2.length;
-    const avail = W - visW(right) - fixed - 1;
-    let commit = commitFull;
-    if (avail > 1 && visW(commit) > avail) commit = truncW(commit, avail - 1) + "…";
-    else if (avail <= 1) commit = "";
-    const left = repoCell + sep1 + paint(branch, C.branch) + sep2 + (commit ? paint(commit, C.commit) : "");
-    line1 = align(left, right);
+    changesStr = `(+${ins},-${del})`;
+  }
+
+  // ── 레포줄(아래): 레포 브랜치 커밋  ……  (changes 는 공간 남을 때만 우측) ──
+  let line1;
+  if (inGit) {
+    const sep1 = " ", sep2 = " ";
+    const base = repoCell + sep1 + paint(branch, C.branch) + sep2;
+    const baseW = visW(repoName) + sep1.length + visW(branch) + sep2.length;
+    const MIN_GAP = 3; // 커밋과 changes 사이 최소 간격
+    if (changesStr && baseW + visW(commit) + MIN_GAP + visW(changesStr) <= W) {
+      // 공간 충분: 커밋 자연길이 + changes 우측정렬
+      line1 = align(base + paint(commit, C.commit), paint(changesStr, C.changes));
+    } else {
+      // 공간 부족: changes 생략, 커밋이 남은 폭 채우되 넘치면 …
+      const avail = W - baseW - 1;
+      let cm = commit;
+      if (avail > 1 && visW(cm) > avail) cm = truncW(cm, avail - 1) + "…";
+      else if (avail <= 1) cm = "";
+      line1 = base + (cm ? paint(cm, C.commit) : "");
+    }
   } else {
     line1 = paint(path.basename(cwd), C.repo);
   }
 
-  // ── 줄2: 세션명  ……  [세션바] [컨텍스트바] ──
-  // 세션 바: rate_limits.five_hour (사용량/리셋)
-  let sessionBar = bar(0, "?", BAR.session);
+  // ── 줄2: 세션명  ……  [변경] [세션바] [컨텍스트바] ──
+  // 세션 바: rate_limits.five_hour (남은 사용량% + 리셋까지 HH:MM)
+  let sessionBar = bar(0, "세션리셋 ?", BAR.session);
   const fh = d.rate_limits && d.rate_limits.five_hour;
   if (fh && fh.used_percentage != null) {
     const remain = Math.max(0, 100 - Number(fh.used_percentage));
-    const cd = fh.resets_at ? " " + countdown(Number(fh.resets_at) * 1000 - Date.now()) : "";
-    sessionBar = bar(remain, `${remain}%${cd}`, BAR.session);
+    const txt = fh.resets_at ? hhmm(Number(fh.resets_at) * 1000 - Date.now()) : `${remain}%`;
+    sessionBar = bar(remain, `세션리셋 ${txt}`, BAR.session);
   }
-  // 컨텍스트 바: context_window.remaining_percentage
+  // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
   let contextBar = bar(0, "?", BAR.context);
   const cw = d.context_window;
   if (cw && cw.remaining_percentage != null) {
     const r = Number(cw.remaining_percentage);
-    contextBar = bar(r, `${Math.round(r)}%`, BAR.context);
+    const size = Number(cw.context_window_size) || 0;
+    let used = 0;
+    const u = cw.current_usage;
+    if (u && typeof u === "object") used = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
+    else if (typeof u === "number") used = u;
+    const remTok = size ? (used ? Math.max(0, size - used) : Math.round(size * r / 100)) : null;
+    const txt = (remTok != null && size) ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
+    contextBar = bar(r, `토큰 ${txt}`, BAR.context);
   }
   const right2 = sessionBar + "  " + contextBar;
+
   let namePlain = d.session_name || "";
   const availName = W - visW(right2) - 1;
   if (availName > 1 && visW(namePlain) > availName) namePlain = truncW(namePlain, availName - 1) + "…";
   const left2 = namePlain ? paint(namePlain, C.name) : "";
   const line2 = align(left2, right2);
 
-  process.stdout.write(line1 + "\n" + line2);
+  // 줄 위치 교체: 세션/지표 줄을 위로, 레포/git 줄을 아래로
+  process.stdout.write(line2 + "\n" + line1);
 })();

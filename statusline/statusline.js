@@ -210,7 +210,7 @@ function readStdin() {
   // 좌측 = 세션명 + (공간되면 git status). 공간 부족하면 status 가 가장 먼저 사라지고, 그래도 부족하면 세션명 …
   const availLeft = W - visW(right2) - 1;
   const realName = d.session_name || "";
-  const GAP = 2; // 세션명과 status 사이 간격
+  const GAP = 1; // 세션명과 status 사이 간격
   let left2;
   if (realName) {
     let nm = realName;
@@ -223,10 +223,7 @@ function readStdin() {
   } else if (changesStr && visW(changesStr) <= availLeft) {
     left2 = paint(changesStr, C.changes); // 세션명 없으면 status 가 좌측을 채움
   } else {
-    // 세션명도 status도 없을 때만: 바 좌측붙음 방지용 최소 fallback(모델명)
-    let fb = (d.model && (d.model.display_name || d.model.id)) || "";
-    if (availLeft > 1 && visW(fb) > availLeft) fb = truncW(fb, availLeft - 1);
-    left2 = fb ? paint(fb, C.dim) : "";
+    left2 = ""; // 세션명·status 둘 다 없으면 비움
   }
   const line2 = align(left2, right2);
 

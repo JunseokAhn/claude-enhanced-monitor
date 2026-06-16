@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code statusLine — 단일 standalone (ccstatusline 불필요)
+// Claude Code statusLine — 단일 standalone 스크립트
 // 입력: statusLine JSON(stdin) + COLUMNS(env, 터미널 폭)
 // 줄1:  레포명(클릭링크)   브랜치  커밋명            ……            (커밋 시 바뀔 +I,-D)
 // 줄2:  세션명             ……   [세션 남은%·리셋]  [컨텍스트 남은%]   (막대 위 텍스트)
@@ -17,7 +17,7 @@ const E = "\u001b";
 const RIGHT_MARGIN = 4; // Claude 상태줄이 우측에 안 쓰는 칸 수(딱 맞는 값). 잘리면 늘리고, 빈공간 크면 줄이기.
 
 // 터미널 실제 폭: COLUMNS 는 리사이즈 후 stale 일 수 있어 신뢰 불가.
-// 부모 프로세스를 거슬러 올라가 controlling TTY 를 찾아 stty 로 실제 폭 조회(ccstatusline 방식).
+// 부모 프로세스를 거슬러 올라가 controlling TTY 를 찾아 stty 로 실제 폭 조회.
 function shCap(cmd) {
   try { return require("child_process").execSync(cmd, { encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] }).trim(); }
   catch { return ""; }
@@ -48,11 +48,13 @@ const W = Math.max(20, detectWidth() - RIGHT_MARGIN);
 // ── 색/스타일 ────────────────────────────────────────────────
 const C = { repo: 37, branch: 170, commit: 238, changes: 179, name: 130, dim: 244 };
 const paint = (s, fg) => `${E}[1;38;5;${fg}m${s}${E}[0m`;
-const osc8 = (uri, text) => `${E}]8;;file://${uri}${E}\\${text}${E}]8;;${E}\\`;
+// JediTerm(IntelliJ) 등 OSC8 미지원 터미널에선 링크 생략(파싱 깨져 색 누수되는 것 방지)
+const OSC8_OK = !/jediterm|jetbrains/i.test((process.env.TERMINAL_EMULATOR || "") + " " + (process.env.TERM_PROGRAM || ""));
+const osc8 = (uri, text) => OSC8_OK ? `${E}]8;;file://${uri}${E}\\${text}${E}]8;;${E}\\` : text;
 const BAR = {
   // 진행률 = 배경색 채움(채운 칸=fillBg, 빈 칸=emptyBg), 글씨는 흰색 균일
-  context: { width: 16, fillBg: 68, emptyBg: 18, fillFg: 255, emptyFg: 255 },  // 마나통: 연파랑68 / 진파랑18
-  session: { width: 18, fillBg: 167, emptyBg: 52, fillFg: 255, emptyFg: 255 }, // 체력통: 연빨강167 / 진빨강52
+  context: { width: 16, fillBg: 68, emptyBg: 18, fillFg: 255, emptyFg: 255 },
+  session: { width: 18, fillBg: 167, emptyBg: 52, fillFg: 255, emptyFg: 255 },
 };
 
 // ── 폭 계산(ANSI/OSC8 제거 + CJK 2칸) ────────────────────────
@@ -228,5 +230,7 @@ function readStdin() {
   const line2 = align(left2, right2);
 
   // 줄 위치 교체: 세션/지표 줄을 위로, 레포/git 줄을 아래로
-  process.stdout.write(line2 + "\n" + line1);
+  // 각 줄을 reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
+  const R = `${E}[0m`;
+  process.stdout.write(R + line2 + R + "\n" + R + line1 + R);
 })();

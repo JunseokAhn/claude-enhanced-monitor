@@ -28,20 +28,33 @@ function ttyCols(tty) {
   return c > 0 ? c : 0;
 }
 function detectWidth() {
+  // 후보(COLUMNS, controlling TTY 폭) 중 가장 작은 양수를 택해
+  // 과대추정으로 인한 줄넘침(wrap)을 방지. Claude 가 실제로 내주는 폭보다
+  // 넓게 잡으면 마지막 칸을 침범해 렌더가 깨지므로 보수적으로 min.
+  const cands = [];
+  const env = parseInt(process.env.COLUMNS || "", 10);
+  if (env > 0) cands.push(env);
+  // stdout 이 파이프라 tput/COLUMNS 가 안 잡힐 때를 위해 부모를 거슬러 TTY 탐색.
+  // ppid+tty 를 한 번의 ps 로 함께 읽어 spawn 수를 절반으로(렌더 비용↓).
   let pid = process.pid;
-  for (let i = 0; i < 8; i++) {
-    const pp = parseInt(shCap(`ps -o ppid= -p ${pid}`), 10);
+  for (let i = 0; i < 5; i++) {
+    const row = shCap(`ps -o ppid=,tty= -p ${pid}`);
+    if (!row) break;
+    const parts = row.split(/\s+/);
+    const pp = parseInt(parts[0], 10);
+    const tty = parts[1];
+    if (tty && tty !== "??" && tty !== "-") {
+      const c = ttyCols(tty);
+      if (c) { cands.push(c); break; }
+    }
     if (!pp || pp <= 1) break;
     pid = pp;
-    const tty = shCap(`ps -o tty= -p ${pid}`);
-    if (!tty || tty === "??" || tty === "-") continue;
-    const c = ttyCols(tty);
-    if (c) return c;
   }
-  const env = parseInt(process.env.COLUMNS || "", 10);
-  if (env > 0) return env;
-  const t = parseInt(shCap("tput cols"), 10);
-  return t > 0 ? t : 80;
+  if (!cands.length) {
+    const t = parseInt(shCap("tput cols"), 10);
+    if (t > 0) cands.push(t);
+  }
+  return cands.length ? Math.min(...cands) : 80;
 }
 const W = Math.max(20, detectWidth() - RIGHT_MARGIN);
 
@@ -78,7 +91,26 @@ function truncW(s, max) {
 }
 function align(left, right) {
   const gap = W - visW(left) - visW(right);
-  return gap < 1 ? left + " " + right : left + " ".repeat(gap) + right;
+  // gap<1 이면 이미 꽉 참 → 공백 끼우지 않음(끼우면 W 초과→wrap). 초과분은 clampW 가 잘라냄.
+  return gap < 1 ? left + right : left + " ".repeat(gap) + right;
+}
+// ANSI/OSC8 을 보존하며 가시폭을 max 로 자르는 최종 안전 클램프(어떤 경우에도 줄넘침 방지).
+function clampW(s, max) {
+  let w = 0, out = "", i = 0;
+  while (i < s.length) {
+    if (s[i] === E) {
+      const rest = s.slice(i + 1);
+      let m = /^\[[0-9;]*m/.exec(rest);                 // SGR: ESC [ ... m
+      if (m) { out += E + m[0]; i += 1 + m[0].length; continue; }
+      m = /^\]8;;[\s\S]*?\x1b\\/.exec(rest);            // OSC8: ESC ] 8;; ... ESC \
+      if (m) { out += E + m[0]; i += 1 + m[0].length; continue; }
+      out += s[i]; i++; continue;                       // 기타 ESC: 보수적으로 1글자
+    }
+    const cp = s.codePointAt(i), ch = String.fromCodePoint(cp), cw = isWide(cp) ? 2 : 1;
+    if (w + cw > max) break;
+    w += cw; out += ch; i += ch.length;
+  }
+  return out + E + "[0m";
 }
 
 // ── 진행바(막대 위 텍스트) ───────────────────────────────────
@@ -125,20 +157,11 @@ function repoInfo(cwd, git) {
   return { root, name: path.basename(root) || path.basename(cwd) || cwd };
 }
 function changeCounts(cwd, git) {
+  // 추적 파일 변경만 빠르게 집계(diff --shortstat). 무거운 untracked 파일 스캔 제거.
   let ins = 0, del = 0;
   const stat = git("diff HEAD --shortstat") || git("diff --shortstat") || "";
   let m = stat.match(/(\d+) insertion/); if (m) ins += +m[1];
   m = stat.match(/(\d+) deletion/); if (m) del += +m[1];
-  const others = git("ls-files --others --exclude-standard");
-  if (others) for (const f of others.split("\n")) {
-    if (!f) continue;
-    try {
-      const fp = path.join(cwd, f);
-      if (fs.statSync(fp).size > 512 * 1024) continue;
-      const c = fs.readFileSync(fp, "utf8");
-      if (c.length) ins += c.split("\n").length - (c.endsWith("\n") ? 1 : 0);
-    } catch {}
-  }
   return { ins, del };
 }
 
@@ -232,5 +255,6 @@ function readStdin() {
   // 줄 위치 교체: 세션/지표 줄을 위로, 레포/git 줄을 아래로
   // 각 줄을 reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
   const R = `${E}[0m`;
-  process.stdout.write(R + line2 + R + "\n" + R + line1 + R);
+  const safe = (l) => clampW(l, W);
+  process.stdout.write(R + safe(line2) + R + "\n" + R + safe(line1) + R);
 })();

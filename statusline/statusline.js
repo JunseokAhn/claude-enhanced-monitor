@@ -35,7 +35,13 @@ const C = { repo: 37, branch: 170, commit: 238, changes: 179, name: 130, dim: 24
 const paint = (s, fg) => `${E}[1;38;5;${fg}m${s}${E}[0m`;
 // JediTerm(IntelliJ) 등 OSC8 미지원 터미널에선 링크 생략(파싱 깨져 색 누수되는 것 방지)
 const OSC8_OK = !/jediterm|jetbrains/i.test((process.env.TERMINAL_EMULATOR || "") + " " + (process.env.TERM_PROGRAM || ""));
-const osc8 = (uri, text) => OSC8_OK ? `${E}]8;;file://${uri}${E}\\${text}${E}]8;;${E}\\` : text;
+// OSC8 종료는 ST(ESC\) 가 아니라 BEL() 로. 줄섞임 근본원인:
+//   Claude/Ink 의 폭 측정기(ansi-regex)가 BEL 종료 OSC 만 제거하는 버전이면,
+//   ST 종료 OSC8 의 URI(file://…)가 가시폭으로 잡혀 레포줄을 실제보다 ~URL길이만큼 넓게 오인 →
+//   존재하지 않는 wrap 을 가정 → 행 수 어긋남 → 스크롤백 커밋 시 인접 줄과 문자 겹침.
+//   BEL 종료는 ansi-regex v5/v6 모두 제거 + iTerm 등 대부분 터미널이 하이퍼링크로 지원.
+const BEL = "\u0007"; // BEL 0x07
+const osc8 = (uri, text) => OSC8_OK ? `${E}]8;;file://${uri}${BEL}${text}${E}]8;;${BEL}` : text;
 const BAR = {
   // 진행률 = 배경색 채움(채운 칸=fillBg, 빈 칸=emptyBg), 글씨는 흰색 균일
   context: { width: 16, fillBg: 68, emptyBg: 18, fillFg: 255, emptyFg: 255 },
@@ -43,7 +49,7 @@ const BAR = {
 };
 
 // ── 폭 계산(ANSI/OSC8 제거 + CJK 2칸) ────────────────────────
-const STRIP = /\u001b\[[0-9;]*m|\u001b\]8;;[^\u001b]*\u001b\\/g;
+const STRIP = /\u001b\[[0-9;]*m|\u001b\]8;;[\s\S]*?(?:\u0007|\u001b\\)/g;
 function isWide(cp) {
   return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
     (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
@@ -74,7 +80,7 @@ function clampW(s, max) {
       const rest = s.slice(i + 1);
       let m = /^\[[0-9;]*m/.exec(rest);                 // SGR: ESC [ ... m
       if (m) { out += E + m[0]; i += 1 + m[0].length; continue; }
-      m = /^\]8;;[\s\S]*?\x1b\\/.exec(rest);            // OSC8: ESC ] 8;; ... ESC \
+      m = /^\]8;;[\s\S]*?(?:\x07|\x1b\\)/.exec(rest);            // OSC8: ESC ] 8;; ... ESC \
       if (m) { out += E + m[0]; i += 1 + m[0].length; continue; }
       out += s[i]; i++; continue;                       // 기타 ESC: 보수적으로 1글자
     }

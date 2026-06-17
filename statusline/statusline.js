@@ -10,51 +10,23 @@
 //   session_name                          → 세션명(/rename·자동 제목 즉시 반영)
 //   cwd, model                            → git/경로
 const { execSync } = require("child_process");
-const fs = require("fs");
 const path = require("path");
 
 const E = "\u001b";
-const RIGHT_MARGIN = 4; // Claude 상태줄이 우측에 안 쓰는 칸 수(딱 맞는 값). 잘리면 늘리고, 빈공간 크면 줄이기.
+const RIGHT_MARGIN = 4; // 우측 안전 여백. COLUMNS 가 Claude 렌더 폭과 정확히 일치하므로 마지막 칸만 피하면 됨(여유 4칸).
 
-// 터미널 실제 폭: COLUMNS 는 리사이즈 후 stale 일 수 있어 신뢰 불가.
-// 부모 프로세스를 거슬러 올라가 controlling TTY 를 찾아 stty 로 실제 폭 조회.
 function shCap(cmd) {
   try { return require("child_process").execSync(cmd, { encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] }).trim(); }
   catch { return ""; }
 }
-function ttyCols(tty) {
-  const dev = tty.startsWith("/") ? tty : "/dev/" + tty;
-  const c = parseInt((shCap(`stty -f ${dev} size`).split(/\s+/)[1] || ""), 10);
-  return c > 0 ? c : 0;
-}
 function detectWidth() {
-  // 후보(COLUMNS, controlling TTY 폭) 중 가장 작은 양수를 택해
-  // 과대추정으로 인한 줄넘침(wrap)을 방지. Claude 가 실제로 내주는 폭보다
-  // 넓게 잡으면 마지막 칸을 침범해 렌더가 깨지므로 보수적으로 min.
-  const cands = [];
+  // Claude Code v2.1.153+ 는 statusLine 실행 직전에 COLUMNS 를 "자신이 렌더링에 쓰는 폭"으로
+  // 설정한다(공식 문서). 이 값을 그대로 쓰면 폭 불일치로 인한 wrap 이 원천 차단된다.
+  // statusLine 엔 controlling TTY 가 없어 tput/ps-stty 추적은 불필요·부정확 → 제거.
   const env = parseInt(process.env.COLUMNS || "", 10);
-  if (env > 0) cands.push(env);
-  // stdout 이 파이프라 tput/COLUMNS 가 안 잡힐 때를 위해 부모를 거슬러 TTY 탐색.
-  // ppid+tty 를 한 번의 ps 로 함께 읽어 spawn 수를 절반으로(렌더 비용↓).
-  let pid = process.pid;
-  for (let i = 0; i < 5; i++) {
-    const row = shCap(`ps -o ppid=,tty= -p ${pid}`);
-    if (!row) break;
-    const parts = row.split(/\s+/);
-    const pp = parseInt(parts[0], 10);
-    const tty = parts[1];
-    if (tty && tty !== "??" && tty !== "-") {
-      const c = ttyCols(tty);
-      if (c) { cands.push(c); break; }
-    }
-    if (!pp || pp <= 1) break;
-    pid = pp;
-  }
-  if (!cands.length) {
-    const t = parseInt(shCap("tput cols"), 10);
-    if (t > 0) cands.push(t);
-  }
-  return cands.length ? Math.min(...cands) : 80;
+  if (env > 0) return env;
+  const t = parseInt(shCap("tput cols"), 10); // 구버전/예외 폴백
+  return t > 0 ? t : 80;
 }
 const W = Math.max(20, detectWidth() - RIGHT_MARGIN);
 
@@ -169,7 +141,9 @@ function changeCounts(cwd, git) {
 function readStdin() {
   return new Promise((res) => {
     let raw = ""; process.stdin.on("data", d => raw += d);
-    process.stdin.on("end", () => res(raw)); setTimeout(() => res(raw), 400);
+    process.stdin.on("end", () => res(raw));
+    // 폴백 타임아웃은 unref → 입력이 정상 종료되면 타이머가 이벤트루프를 잡아두지 않고 즉시 종료.
+    setTimeout(() => res(raw), 400).unref();
   });
 }
 
@@ -256,5 +230,6 @@ function readStdin() {
   // 각 줄을 reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
   const R = `${E}[0m`;
   const safe = (l) => clampW(l, W);
-  process.stdout.write(R + safe(line2) + R + "\n" + R + safe(line1) + R);
+  // 출력이 OS 파이프로 flush 된 뒤 즉시 종료 → 프로세스가 남아 다음 렌더와 겹치지 않게.
+  process.stdout.write(R + safe(line2) + R + "\n" + R + safe(line1) + R, () => process.exit(0));
 })();

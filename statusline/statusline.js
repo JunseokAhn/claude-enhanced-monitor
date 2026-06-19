@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Claude Code statusLine — 단일 standalone 스크립트
 // 입력: statusLine JSON(stdin) + COLUMNS(env, 터미널 폭)
-// 줄1:  레포명(클릭링크)   브랜치  커밋명            ……            (커밋 시 바뀔 +I,-D)
-// 줄2:  세션명             ……   [세션 남은%·리셋]  [컨텍스트 남은%]   (막대 위 텍스트)
+// 단일 줄: 레포명(클릭링크) 브랜치 커밋명 ……(우측정렬)…… [세션 남은%·리셋] [컨텍스트 남은%]
+//   - 커밋이 길면 우측 바와의 사이 공간만큼만 보이고 잘림(…). 세션명·git 변경량은 표시 안 함.
 //
 // 데이터 출처(전부 stdin):
 //   context_window.remaining_percentage  → 컨텍스트 남은%(윈도우 크기 자동: 200k/1M 반영)
@@ -134,14 +134,6 @@ function repoInfo(cwd, git) {
   else root = git("rev-parse --show-toplevel") || cwd;
   return { root, name: path.basename(root) || path.basename(cwd) || cwd };
 }
-function changeCounts(cwd, git) {
-  // 추적 파일 변경만 빠르게 집계(diff --shortstat). 무거운 untracked 파일 스캔 제거.
-  let ins = 0, del = 0;
-  const stat = git("diff HEAD --shortstat") || git("diff --shortstat") || "";
-  let m = stat.match(/(\d+) insertion/); if (m) ins += +m[1];
-  m = stat.match(/(\d+) deletion/); if (m) del += +m[1];
-  return { ins, del };
-}
 
 // ── 입력 ─────────────────────────────────────────────────────
 function readStdin() {
@@ -160,33 +152,18 @@ function readStdin() {
   const git = makeGit(cwd);
   const inGit = git("rev-parse --is-inside-work-tree") === "true";
 
-  // ── git 정보(공통) ──
-  let repoCell = "", repoName = "", branch = "", commit = "", changesStr = "";
+  // ── git 정보: 레포(클릭) · 브랜치 · 커밋 ──
+  // 세션명/변경량(+,-)은 의도적으로 제거 → 단일 줄 + git diff 호출도 생략(실행 경량화).
+  let repoCell = "", repoName = "", branch = "", commit = "";
   if (inGit) {
     const { root, name } = repoInfo(cwd, git);
     repoName = name;
     repoCell = osc8(root, paint(name, C.repo));
     branch = git("branch --show-current") || git("rev-parse --short HEAD") || "";
     commit = git("log -1 --pretty=%s") || "";
-    const { ins, del } = changeCounts(cwd, git);
-    changesStr = `(+${ins},-${del})`;
   }
 
-  // ── 레포줄(아래): 레포 브랜치 커밋(남은 폭 채움) ──
-  let line1;
-  if (inGit) {
-    const sep1 = " ", sep2 = " ";
-    const fixed = visW(repoName) + sep1.length + visW(branch) + sep2.length;
-    const avail = W - fixed - 1;
-    let cm = commit;
-    if (avail > 1 && visW(cm) > avail) cm = truncW(cm, avail - 1) + "…";
-    else if (avail <= 1) cm = "";
-    line1 = repoCell + sep1 + paint(branch, C.branch) + sep2 + (cm ? paint(cm, C.commit) : "");
-  } else {
-    line1 = paint(path.basename(cwd), C.repo);
-  }
-
-  // ── 줄2: 세션명  ……  [변경] [세션바] [컨텍스트바] ──
+  // ── 우측(우측정렬): 세션 바 + 토큰 바 ──
   // 세션 바: rate_limits.five_hour (남은 사용량% + 리셋까지 HH:MM)
   let sessionBar = bar(0, "세션: ?", BAR.session);
   const fh = d.rate_limits && d.rate_limits.five_hour;
@@ -210,32 +187,31 @@ function readStdin() {
     const txt = (remTok != null && size) ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
     contextBar = bar(r, `토큰: ${txt}`, BAR.context);
   }
-  const right2 = sessionBar + "  " + contextBar;
+  const right = sessionBar + "  " + contextBar;
 
-  // 좌측 = 세션명 + (공간되면 git status). 공간 부족하면 status 가 가장 먼저 사라지고, 그래도 부족하면 세션명 …
-  const availLeft = W - visW(right2) - 1;
-  const realName = d.session_name || "";
-  const GAP = 1; // 세션명과 status 사이 간격
-  let left2;
-  if (realName) {
-    let nm = realName;
-    if (changesStr && visW(nm) + GAP + visW(changesStr) <= availLeft) {
-      left2 = paint(nm, C.name) + " ".repeat(GAP) + paint(changesStr, C.changes);
-    } else {
-      if (availLeft > 1 && visW(nm) > availLeft) nm = truncW(nm, availLeft - 1) + "…";
-      left2 = paint(nm, C.name);
-    }
-  } else if (changesStr && visW(changesStr) <= availLeft) {
-    left2 = paint(changesStr, C.changes); // 세션명 없으면 status 가 좌측을 채움
+  // ── 좌측: 레포 · 브랜치 · 커밋(우측 바와의 사이 공간만큼만, 길면 커밋이 잘림) ──
+  const GAP = 1;                        // 좌측 텍스트와 우측 바 사이 최소 간격
+  const availLeft = W - visW(right) - GAP;
+  let left;
+  if (inGit) {
+    const sep1 = " ", sep2 = " ";
+    const fixed = visW(repoName) + sep1.length + visW(branch) + sep2.length;
+    const avail = availLeft - fixed;    // 커밋이 차지할 수 있는 폭
+    let cm = commit;
+    if (avail > 1 && visW(cm) > avail) cm = truncW(cm, avail - 1) + "…";
+    else if (avail <= 1) cm = "";
+    left = repoCell + sep1 + paint(branch, C.branch) + sep2 + (cm ? paint(cm, C.commit) : "");
   } else {
-    left2 = ""; // 세션명·status 둘 다 없으면 비움
+    let nm = path.basename(cwd);
+    if (availLeft > 1 && visW(nm) > availLeft) nm = truncW(nm, availLeft - 1) + "…";
+    left = paint(nm, C.repo);
   }
-  const line2 = align(left2, right2);
 
-  // 줄 위치 교체: 세션/지표 줄을 위로, 레포/git 줄을 아래로
-  // 각 줄을 reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
+  // 단일 줄: 좌측 텍스트 + (공백 채움) + 우측정렬 바
+  const line = align(left, right);
+
+  // reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
   const R = `${E}[0m`;
-  const safe = (l) => clampW(l, W);
   // 출력이 OS 파이프로 flush 된 뒤 즉시 종료 → 프로세스가 남아 다음 렌더와 겹치지 않게.
-  process.stdout.write(R + safe(line2) + R + "\n" + R + safe(line1) + R, () => process.exit(0));
+  process.stdout.write(R + clampW(line, W) + R, () => process.exit(0));
 })();

@@ -207,6 +207,9 @@ function readStdin() {
     left = paint(nm, C.repo);
   }
 
+  // 바(세션·토큰)는 중요정보 → 항상 우측에 보장. 좌측이 넘치면 좌측을 잘라(커밋→브랜치 순) 바를 보호.
+  if (availLeft > 0 && visW(left) > availLeft) left = clampW(left, availLeft);
+
   // 단일 줄: 좌측 텍스트 + (공백 채움) + 우측정렬 바
   const line = align(left, right);
 

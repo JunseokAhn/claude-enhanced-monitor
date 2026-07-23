@@ -42,11 +42,15 @@ esac
 
 title="${icon} ${project}${branch:+ · ${branch}}"
 msg="${state} · ${term} · ${when}"
-# 세션마다 독립 알림 (같은 프로젝트 멀티탭이 서로 덮어쓰지 않도록)
-group="${session:-$cwd}-${MODE}"
+# 세션마다 알림 슬롯 1개 — waiting/done 이 같은 슬롯을 공유해 최신 상태만 남김
+# (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
+group="${session:-$cwd}"
 
 # --- ① 로컬 알림 (터미널별 클릭 동작) ---
 if command -v terminal-notifier >/dev/null 2>&1; then
+  # 같은 세션의 이전 알림(대기/완료)을 먼저 지우고 최신 상태 하나만 게시
+  # (-group 자동 대체가 최신 macOS 에서 화면에 남은 Alert 를 못 지우는 경우 대비)
+  terminal-notifier -remove "$group" >/dev/null 2>&1
   case "$term" in
     iTerm2)
       guid="${ITERM_SESSION_ID##*:}"

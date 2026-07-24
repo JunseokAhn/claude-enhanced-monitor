@@ -100,8 +100,10 @@ case "$MODE" in
     ;;
 esac
 
-title="${icon} ${ident}${branch:+ · ${branch}}"
-[ -n "$detail" ] && msg="${state} · ${detail} · ${when}" || msg="${state} · ${when}"
+branch="${branch#worktree-}"                   # 표시용: worktree- 접두 제거
+title="${icon} ${ident} · ${state}"            # 세션이름(또는 레포) · 상태
+subtitle="${branch}"                           # 브랜치 (있으면)
+[ -n "$detail" ] && msg="${detail} · ${when}" || msg="${when}"
 # 세션마다 알림 슬롯 1개 — waiting/done 이 같은 슬롯을 공유해 최신 상태만 남김
 # (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
 group="${session:-$cwd}"
@@ -111,29 +113,19 @@ if command -v terminal-notifier >/dev/null 2>&1; then
   # 같은 세션의 이전 알림(대기/완료)을 먼저 지우고 최신 상태 하나만 게시
   # (-group 자동 대체가 최신 macOS 에서 화면에 남은 Alert 를 못 지우는 경우 대비)
   terminal-notifier -remove "$group" >/dev/null 2>&1
+
+  # 공통 인자 조립 후 터미널별 클릭 동작만 덧붙임
+  tn_args=(-title "$title" -subtitle "$subtitle" -message "$msg" -sound "$snd" -group "$group")
   case "$term" in
     iTerm2)
       guid="${ITERM_SESSION_ID##*:}"
-      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
-        -group "$group" -execute "$HOOKS_DIR/focus-iterm.sh $guid"
+      tn_args+=(-execute "$HOOKS_DIR/focus-iterm.sh $guid")
       ;;
-    "VS Code")
-      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
-        -group "$group" -activate "com.microsoft.VSCode"
-      ;;
-    IntelliJ)
-      # JediTerm 탭은 외부에서 지목 불가 → IDE 앱만 앞으로
-      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
-        -group "$group" -activate "com.jetbrains.intellij"
-      ;;
-    Terminal)
-      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
-        -group "$group" -activate "com.apple.Terminal"
-      ;;
-    *)
-      terminal-notifier -title "$title" -message "$msg" -sound "$snd" -group "$group"
-      ;;
+    "VS Code") tn_args+=(-activate "com.microsoft.VSCode") ;;
+    IntelliJ)  tn_args+=(-activate "com.jetbrains.intellij") ;;  # JediTerm 탭 지목 불가 → IDE 앞으로
+    Terminal)  tn_args+=(-activate "com.apple.Terminal") ;;
   esac
+  terminal-notifier "${tn_args[@]}"
 fi
 
 # --- ② Discord 리스트 ---
@@ -142,7 +134,7 @@ if [ -f "$hook_file" ]; then
   url="$(tr -d '[:space:]' < "$hook_file")"
   extra=""
   [ "$MODE" = "waiting" ] && [ -n "$note" ] && extra=" — ${note}"
-  content="${icon} **${ident}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
+  content="${icon} **${ident}**${branch:+ · \`${branch}\`} · ${state} · ${when}${extra}"
   payload="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
   curl -s -X POST -H 'Content-Type: application/json' -d "$payload" "$url" >/dev/null 2>&1
 fi

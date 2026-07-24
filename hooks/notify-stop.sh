@@ -41,13 +41,34 @@ else
   term="${TERM_PROGRAM:-terminal}"
 fi
 
+# --- 표시 식별자: iTerm 세션이면 사용자가 붙인 세션 이름(예 "dropai-fe: 스킬개선"), 아니면 레포명 ---
+ident="$repo"
+if [ "$term" = "iTerm2" ] && [ -n "$ITERM_SESSION_ID" ]; then
+  guid="${ITERM_SESSION_ID##*:}"
+  q="tell application \"iTerm2\"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          if (id of s) is \"$guid\" then return name of s
+        end repeat
+      end repeat
+    end repeat
+  end tell"
+  if command -v gtimeout >/dev/null 2>&1; then
+    sname="$(gtimeout 3 osascript -e "$q" 2>/dev/null)"
+  else
+    sname="$(osascript -e "$q" 2>/dev/null)"
+  fi
+  [ -n "$sname" ] && ident="$sname"   # 조회 실패(권한 미허용 등)면 레포명 유지
+fi
+
 # --- 모드별 라벨 ---
 case "$MODE" in
   waiting) icon="⏳"; state="${note:-입력/권한 대기}" ;;
   *)       icon="✅"; state="세션 완료" ;;
 esac
 
-title="${icon} ${repo}${branch:+ · ${branch}}"
+title="${icon} ${ident}${branch:+ · ${branch}}"
 msg="${state} · ${term} · ${when}"
 # 세션마다 알림 슬롯 1개 — waiting/done 이 같은 슬롯을 공유해 최신 상태만 남김
 # (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
@@ -89,7 +110,7 @@ if [ -f "$hook_file" ]; then
   url="$(tr -d '[:space:]' < "$hook_file")"
   extra=""
   [ "$MODE" = "waiting" ] && [ -n "$note" ] && extra=" — ${note}"
-  content="${icon} **${repo}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
+  content="${icon} **${ident}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
   payload="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
   curl -s -X POST -H 'Content-Type: application/json' -d "$payload" "$url" >/dev/null 2>&1
 fi

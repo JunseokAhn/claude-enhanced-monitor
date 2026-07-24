@@ -28,6 +28,20 @@ fi
 branch="$(git -C "$cwd" branch --show-current 2>/dev/null)"
 when="$(date +%H:%M)"
 
+# 세션별 "턴 종료(응답완료)" 마커 — 유휴 입력대기가 응답완료 직후의 중복인지 판별
+mkey="$(printf '%s' "${session:-$cwd}" | tr -c 'A-Za-z0-9._-' '_')"
+donemark="${TMPDIR:-/tmp}/claude-notif-${mkey}.done"
+
+# (디버그) ~/.claude/notify-debug 파일이 있으면 시각·MODE·note 기록 — 실제 훅 메시지 관찰용
+[ -f "$HOME/.claude/notify-debug" ] && \
+  printf '%s\t%s\t%s\n' "$(date +%H:%M:%S)" "$MODE" "$note" >> "$HOME/.claude/notify-debug.log"
+
+# 새 프롬프트 제출(UserPromptSubmit) → 새 턴 시작 → 마커만 제거하고 종료
+if [ "$MODE" = "reset" ]; then
+  rm -f "$donemark" 2>/dev/null
+  exit 0
+fi
+
 # --- 터미널 종류 판별 (TERM_PROGRAM이 비어도 폴백으로 식별) ---
 if [ "$TERM_PROGRAM" = "iTerm.app" ] || [ -n "$ITERM_SESSION_ID" ]; then
   term="iTerm2"
@@ -64,12 +78,30 @@ fi
 
 # --- 모드별 라벨 ---
 case "$MODE" in
-  waiting) icon="⏳"; state="${note:-입력/권한 대기}" ;;
-  *)       icon="✅"; state="세션 완료" ;;
+  waiting)
+    # "…permission to use <Tool>" 처럼 도구명이 있으면 = 실제 도구 권한 게이트
+    tool="$(printf '%s' "$note" | sed -n 's/.*[Pp]ermission to use \([A-Za-z0-9_.-]\{1,\}\).*/\1/p')"
+    if [ -n "$tool" ]; then
+      icon="🔐"; state="권한 필요"; snd="Funk"; detail="권한: ${tool}"
+    elif printf '%s' "$note" | grep -qiE 'permission|권한|승인|approve'; then
+      # 도구명 없는 "needs your permission" = AskUserQuestion(질문/선택 박스) → 턴 열림, 항상 알림
+      icon="❓"; state="질문/선택"; snd="Ping"; detail=""
+    elif [ -f "$donemark" ]; then
+      # 유휴 입력대기 + 직전 응답완료 마커 = 턴이 이미 끝난 뒤의 유휴 → 중복 → 억제
+      exit 0
+    else
+      # 마커 없음 = 턴이 열린 채 그 외 대기 → 알림 유지
+      icon="💬"; state="입력 대기"; snd="default"; detail=""
+    fi
+    ;;
+  *)  # done (응답 완료)
+    icon="✅"; state="응답 완료"; snd="Glass"; detail=""
+    : > "$donemark"   # 턴 종료 마커 — 이후 유휴 입력대기를 중복으로 판정
+    ;;
 esac
 
 title="${icon} ${ident}${branch:+ · ${branch}}"
-msg="${state} · ${term} · ${when}"
+[ -n "$detail" ] && msg="${state} · ${detail} · ${when}" || msg="${state} · ${when}"
 # 세션마다 알림 슬롯 1개 — waiting/done 이 같은 슬롯을 공유해 최신 상태만 남김
 # (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
 group="${session:-$cwd}"
@@ -82,24 +114,24 @@ if command -v terminal-notifier >/dev/null 2>&1; then
   case "$term" in
     iTerm2)
       guid="${ITERM_SESSION_ID##*:}"
-      terminal-notifier -title "$title" -message "$msg" -sound default \
+      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
         -group "$group" -execute "$HOOKS_DIR/focus-iterm.sh $guid"
       ;;
     "VS Code")
-      terminal-notifier -title "$title" -message "$msg" -sound default \
+      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
         -group "$group" -activate "com.microsoft.VSCode"
       ;;
     IntelliJ)
       # JediTerm 탭은 외부에서 지목 불가 → IDE 앱만 앞으로
-      terminal-notifier -title "$title" -message "$msg" -sound default \
+      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
         -group "$group" -activate "com.jetbrains.intellij"
       ;;
     Terminal)
-      terminal-notifier -title "$title" -message "$msg" -sound default \
+      terminal-notifier -title "$title" -message "$msg" -sound "$snd" \
         -group "$group" -activate "com.apple.Terminal"
       ;;
     *)
-      terminal-notifier -title "$title" -message "$msg" -sound default -group "$group"
+      terminal-notifier -title "$title" -message "$msg" -sound "$snd" -group "$group"
       ;;
   esac
 fi

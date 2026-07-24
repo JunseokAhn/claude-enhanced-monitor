@@ -17,7 +17,14 @@ except: pass" 2>/dev/null
 cwd="$(read_json cwd)";        [ -z "$cwd" ] && cwd="$PWD"
 session="$(read_json session_id)"
 note="$(read_json message)"
-project="$(basename "$cwd")"
+# 레포명: 워크트리 안에서도 실제 레포 폴더명이 나오도록 .git 공통 디렉토리의 부모를 사용
+# (워크트리는 cwd basename 이 워크트리 폴더명이라 레포명이 아님)
+gitcommon="$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null)"
+if [ -n "$gitcommon" ]; then
+  case "$gitcommon" in /*) : ;; *) gitcommon="$cwd/$gitcommon" ;; esac   # 상대경로면 절대화
+  repo="$(basename "$(dirname "$gitcommon")")"
+fi
+[ -z "$repo" ] && repo="$(basename "$cwd")"   # git 밖이면 디렉토리명 폴백
 branch="$(git -C "$cwd" branch --show-current 2>/dev/null)"
 when="$(date +%H:%M)"
 
@@ -40,7 +47,7 @@ case "$MODE" in
   *)       icon="✅"; state="세션 완료" ;;
 esac
 
-title="${icon} ${project}${branch:+ · ${branch}}"
+title="${icon} ${repo}${branch:+ · ${branch}}"
 msg="${state} · ${term} · ${when}"
 # 세션마다 알림 슬롯 1개 — waiting/done 이 같은 슬롯을 공유해 최신 상태만 남김
 # (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
@@ -82,7 +89,7 @@ if [ -f "$hook_file" ]; then
   url="$(tr -d '[:space:]' < "$hook_file")"
   extra=""
   [ "$MODE" = "waiting" ] && [ -n "$note" ] && extra=" — ${note}"
-  content="${icon} **${project}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
+  content="${icon} **${repo}**${branch:+ · \`${branch}\`} · _${term}_ · ${when}${extra}"
   payload="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
   curl -s -X POST -H 'Content-Type: application/json' -d "$payload" "$url" >/dev/null 2>&1
 fi

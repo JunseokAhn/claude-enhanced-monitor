@@ -82,20 +82,20 @@ case "$MODE" in
     # "…permission to use <Tool>" 처럼 도구명이 있으면 = 실제 도구 권한 게이트
     tool="$(printf '%s' "$note" | sed -n 's/.*[Pp]ermission to use \([A-Za-z0-9_.-]\{1,\}\).*/\1/p')"
     if [ -n "$tool" ]; then
-      icon="🔐"; state="권한 필요"; snd="Funk"; detail="권한: ${tool}"
+      icon="🔐"; state="권한 필요"; snd="Funk"; detail="권한: ${tool}"; kind="action"
     elif printf '%s' "$note" | grep -qiE 'permission|권한|승인|approve'; then
       # 도구명 없는 "needs your permission" = AskUserQuestion(질문/선택 박스) → 턴 열림, 항상 알림
-      icon="❓"; state="질문/선택"; snd="Ping"; detail=""
+      icon="❓"; state="질문/선택"; snd="Ping"; detail=""; kind="action"
     elif [ -f "$donemark" ]; then
       # 유휴 입력대기 + 직전 응답완료 마커 = 턴이 이미 끝난 뒤의 유휴 → 중복 → 억제
       exit 0
     else
       # 마커 없음 = 턴이 열린 채 그 외 대기 → 알림 유지
-      icon="💬"; state="입력 대기"; snd="default"; detail=""
+      icon="💬"; state="입력 대기"; snd="default"; detail=""; kind="action"
     fi
     ;;
   *)  # done (응답 완료)
-    icon="✅"; state="응답 완료"; snd="Glass"; detail=""
+    icon="✅"; state="응답 완료"; snd="Glass"; detail=""; kind="done"
     : > "$donemark"   # 턴 종료 마커 — 이후 유휴 입력대기를 중복으로 판정
     ;;
 esac
@@ -109,10 +109,28 @@ subtitle="${branch}"                           # 브랜치 (있으면)
 group="${session:-$cwd}"
 
 # --- ① 로컬 알림 (터미널별 클릭 동작) ---
-if command -v terminal-notifier >/dev/null 2>&1; then
+# macOS 알림 스타일(배너=잠깐/알림=계속 유지)은 앱(번들ID) 단위 설정이라, 유형별로 다른
+# 스타일을 주려면 notifier 자체를 분리해야 한다. ~/Applications 의 terminal-notifier 복제본 2개:
+#   Claude 확인 필요.app (com.guru.claude-notify-action) → 권한/질문/입력대기 = '알림'으로 설정
+#   Claude 응답 완료.app (com.guru.claude-notify-done)   → 응답 완료          = '배너'로 설정
+# 둘 중 하나라도 없으면 기존 terminal-notifier 하나로 폴백(= 스타일 구분 없음).
+TN_ACTION="$HOME/Applications/Claude 확인 필요.app/Contents/MacOS/terminal-notifier"
+TN_DONE="$HOME/Applications/Claude 응답 완료.app/Contents/MacOS/terminal-notifier"
+if [ -x "$TN_ACTION" ] && [ -x "$TN_DONE" ]; then
+  if [ "$kind" = "done" ]; then tn="$TN_DONE"; else tn="$TN_ACTION"; fi
+elif command -v terminal-notifier >/dev/null 2>&1; then
+  tn="$(command -v terminal-notifier)"; TN_ACTION=""; TN_DONE=""
+else
+  tn=""
+fi
+
+if [ -n "$tn" ]; then
   # 같은 세션의 이전 알림(대기/완료)을 먼저 지우고 최신 상태 하나만 게시
   # (-group 자동 대체가 최신 macOS 에서 화면에 남은 Alert 를 못 지우는 경우 대비)
-  terminal-notifier -remove "$group" >/dev/null 2>&1
+  # 알림은 앱별로 관리되므로 두 notifier 모두에서 지워야 유형이 바뀔 때 이전 것이 안 남는다
+  for tn_rm in "$TN_ACTION" "$TN_DONE" "$tn"; do
+    [ -n "$tn_rm" ] && [ -x "$tn_rm" ] && "$tn_rm" -remove "$group" >/dev/null 2>&1
+  done
 
   # 공통 인자 조립 후 터미널별 클릭 동작만 덧붙임
   tn_args=(-title "$title" -subtitle "$subtitle" -message "$msg" -sound "$snd" -group "$group")
@@ -125,7 +143,7 @@ if command -v terminal-notifier >/dev/null 2>&1; then
     IntelliJ)  tn_args+=(-activate "com.jetbrains.intellij") ;;  # JediTerm 탭 지목 불가 → IDE 앞으로
     Terminal)  tn_args+=(-activate "com.apple.Terminal") ;;
   esac
-  terminal-notifier "${tn_args[@]}"
+  "$tn" "${tn_args[@]}"
 fi
 
 # --- ② Discord 리스트 ---

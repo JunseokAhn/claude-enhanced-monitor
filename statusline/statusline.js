@@ -126,6 +126,45 @@ function fmtTokens(n) {
   return Math.round(n / 1000) + "k";
 }
 
+// ── 캐시 ─────────────────────────────────────────────────────
+// 첫 렌더에는 하네스가 context_window/rate_limits 를 안 실어준다(문서: "null if no
+// messages yet"). API 응답이 한 번 와야 채워지므로 스크립트 쪽에선 막을 수 없고,
+// 직전 값을 보여주는 것으로만 완화한다. 캐시값도 틀린 값이 아니라 별도 표시는 하지 않는다
+// (한도는 계정 단위 병합값이라 오히려 최신, 컨텍스트는 유휴 중 변하지 않음, 만료분은 폐기).
+const CACHE = path.join(__dirname, ".cache.json");
+const CTX_TTL = 24 * 3600 * 1000, CTX_MAX = 50;
+// STATUSLINE_NO_CACHE=1 이면 캐시를 읽지도 쓰지도 않는다(원인 격리용 스위치).
+// 끄면 첫 렌더 폴백과 세션 간 한도 병합이 함께 사라진다.
+const CACHE_OFF = process.env.STATUSLINE_NO_CACHE === "1";
+function readCache() {
+  if (CACHE_OFF) return {};
+  try { const c = JSON.parse(require("fs").readFileSync(CACHE, "utf8")); return c && typeof c === "object" ? c : {}; }
+  catch { return {}; }
+}
+function writeCache(c) {
+  if (CACHE_OFF) return;
+  // 10 세션이 동시에 쓰므로 tmp+rename 으로 찢긴 읽기를 막는다.
+  const fs = require("fs"), tmp = `${CACHE}.${process.pid}`;
+  try { fs.writeFileSync(tmp, JSON.stringify(c)); fs.renameSync(tmp, CACHE); }
+  catch { try { fs.unlinkSync(tmp); } catch {} }
+  // rename 전에 프로세스가 죽으면 tmp 가 남는다. 쓰기는 밀리초 단위라
+  // 1 분 넘은 tmp 는 확실히 고아 → 다른 세션이 쓰는 중인 파일을 건드리지 않고 청소한다.
+  try {
+    const base = path.basename(CACHE), dir = path.dirname(CACHE), cutoff = Date.now() - 60000;
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith(base + ".")) continue;
+      const p = path.join(dir, f);
+      try { if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p); } catch {}
+    }
+  } catch {}
+}
+function pruneCtx(ctx, now) {
+  const keys = Object.keys(ctx);
+  for (const k of keys) if (!ctx[k] || now - (ctx[k].at || 0) > CTX_TTL) delete ctx[k];
+  const left = Object.keys(ctx).sort((a, b) => (ctx[b].at || 0) - (ctx[a].at || 0));
+  for (const k of left.slice(CTX_MAX)) delete ctx[k];
+}
+
 // ── git ──────────────────────────────────────────────────────
 function makeGit(cwd) {
   return (args) => {
@@ -155,6 +194,11 @@ function readStdin() {
   let d = {};
   try { d = JSON.parse(await readStdin()); } catch {}
   const cwd = d.cwd || (d.workspace && d.workspace.current_dir) || process.cwd();
+  const now = Date.now();
+  const sid = d.session_id || "";
+  const cache = readCache();
+  const ctxCache = (cache.ctx && typeof cache.ctx === "object") ? cache.ctx : (cache.ctx = {});
+  let dirty = false;
   const git = makeGit(cwd);
   const inGit = git("rev-parse --is-inside-work-tree") === "true";
 
@@ -180,7 +224,7 @@ function readStdin() {
     sessionBar = bar(remain, `세션: ${txt}`, BAR.session);
   }
   // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
-  let contextBar = bar(0, "토큰: ?", BAR.context);
+  let contextBar = bar(0, "토큰: –", BAR.context);
   const cw = d.context_window;
   if (cw && cw.remaining_percentage != null) {
     const r = Number(cw.remaining_percentage);
@@ -192,6 +236,11 @@ function readStdin() {
     const remTok = size ? (used ? Math.max(0, size - used) : Math.round(size * r / 100)) : null;
     const txt = (remTok != null && size) ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
     contextBar = bar(r, `토큰: ${txt}`, BAR.context);
+    if (sid) { ctxCache[sid] = { r, txt, at: now }; dirty = true; }
+  } else if (sid && ctxCache[sid]) {
+    // 컨텍스트는 세션마다 달라 session_id 로 캐시. 재개 직후 첫 렌더에서 직전 값을 쓴다.
+    const c = ctxCache[sid];
+    contextBar = bar(Number(c.r) || 0, `토큰: ${c.txt}`, BAR.context);
   }
   const right = sessionBar + "  " + contextBar;
 
@@ -218,6 +267,8 @@ function readStdin() {
 
   // 단일 줄: 좌측 텍스트 + (공백 채움) + 우측정렬 바
   const line = align(left, right);
+
+  if (dirty) { pruneCtx(ctxCache, now); writeCache(cache); }
 
   // reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
   const R = `${E}[0m`;

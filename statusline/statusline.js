@@ -33,8 +33,14 @@ const W = Math.max(20, detectWidth() - RIGHT_MARGIN);
 // ── 색/스타일 ────────────────────────────────────────────────
 const C = { repo: 37, branch: 170, commit: 238, changes: 179, name: 130, dim: 244 };
 const paint = (s, fg) => `${E}[1;38;5;${fg}m${s}${E}[0m`;
-// JediTerm(IntelliJ) 등 OSC8 미지원 터미널에선 링크 생략(파싱 깨져 색 누수되는 것 방지)
-const OSC8_OK = !/jediterm|jetbrains/i.test((process.env.TERMINAL_EMULATOR || "") + " " + (process.env.TERM_PROGRAM || ""));
+// 레포명 클릭 링크(OSC8)는 기본 끔 — iTerm2 가 OSC8 종료자 BEL(0x07)을 실제 벨로
+// 처리해서, 렌더될 때마다 벨이 울리고 "just rang a bell" 알림과 탭 벨 아이콘이 뜬다.
+// 종료자를 ST(ESC\) 로 바꾸는 길은 막혀 있다: Claude Code 번들 ansi-regex 가 OSC 종료자로
+//  만 처리해서(ST 패턴 0건), ST 로 바꾸면 URI 가 가시폭으로 잡혀 아래 줄섞임이 재발한다.
+// STATUSLINE_REPO_LINK=1 로 되살릴 수 있다(벨도 같이 돌아옴).
+// JediTerm(IntelliJ) 등 OSC8 미지원 터미널에선 어차피 생략(파싱 깨져 색 누수되는 것 방지).
+const OSC8_OK = process.env.STATUSLINE_REPO_LINK === "1" &&
+  !/jediterm|jetbrains/i.test((process.env.TERMINAL_EMULATOR || "") + " " + (process.env.TERM_PROGRAM || ""));
 // OSC8 종료는 ST(ESC\) 가 아니라 BEL() 로. 줄섞임 근본원인:
 //   Claude/Ink 의 폭 측정기(ansi-regex)가 BEL 종료 OSC 만 제거하는 버전이면,
 //   ST 종료 OSC8 의 URI(file://…)가 가시폭으로 잡혀 레포줄을 실제보다 ~URL길이만큼 넓게 오인 →

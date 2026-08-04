@@ -51,7 +51,11 @@ const osc8 = (uri, text) => OSC8_OK ? `${E}]8;;file://${uri}${BEL}${text}${E}]8;
 const BAR = {
   // 진행률 = 배경색 채움(채운 칸=fillBg, 빈 칸=emptyBg), 글씨는 흰색 균일
   context: { width: 16, fillBg: 68, emptyBg: 18, fillFg: 255, emptyFg: 255 },
+  // 세션 바는 항상 5시간 한도 수치를 보여주고, 주간 한도 상황은 색으로만 알린다.
+  //   session      기본(빨강)
+  //   sessionWeek  주간 한도 10% 미만(노랑)
   session: { width: 18, fillBg: 167, emptyBg: 52, fillFg: 255, emptyFg: 255 },
+  sessionWeek: { width: 18, fillBg: 178, emptyBg: 94, fillFg: 232, emptyFg: 255 },
 };
 
 // ── 폭 계산(ANSI/OSC8 제거 + CJK 2칸) ────────────────────────
@@ -214,14 +218,69 @@ function readStdin() {
   }
 
   // ── 우측(우측정렬): 세션 바 + 토큰 바 ──
-  // 세션 바: rate_limits.five_hour (남은 사용량% + 리셋까지 HH:MM)
-  let sessionBar = bar(0, "세션: ?", BAR.session);
-  const fh = d.rate_limits && d.rate_limits.five_hour;
-  if (fh && fh.used_percentage != null) {
-    const remain = Math.max(0, 100 - Number(fh.used_percentage));
-    const mins = fh.resets_at ? Math.max(0, Math.round((Number(fh.resets_at) * 1000 - Date.now()) / 60000)) : null;
-    const txt = mins != null ? `${remain}%/${mins}m` : `${remain}%`;
-    sessionBar = bar(remain, `세션: ${txt}`, BAR.session);
+  // 세션 바: 한도 버킷 중 "가장 빠듯한 쪽"을 표시.
+  //   한도는 five_hour(세션) 하나가 아니라 seven_day(주간) 등 여러 개고,
+  //   그중 무엇이든 소진되면 차단된다. 5h 만 보면 5h 가 10% 남았는데도
+  //   주간이 먼저 말라 갑자기 막히는 상황을 못 잡는다.
+  //   ※ seven_day_opus(Opus 주간)는 하네스가 stdin 에 안 실어줌 → /usage 로만 확인 가능.
+  //
+  // stdin 의 rate_limits 는 "이 세션이 마지막으로 받은 응답 헤더" 다($Pt = kOu(headers)).
+  // 세션마다 마지막 요청 시각이 달라 스냅샷 신선도가 제각각이고, 헤더는 통째로 교체되며
+  // kOu 는 utilization·reset 헤더가 둘 다 있을 때만 그 버킷을 담는다. 그래서 어떤 세션엔
+  // 7d 가 아예 없어 계정은 하나인데 세션마다 다른 한도가 뜬다.
+  //
+  // 캐시에는 버킷별 "가장 최신 관측" 을 병합해 남긴다. 최신 판별:
+  //   - 창이 갱신되면 resets_at 이 커짐        → resets_at 이 큰 쪽이 최신
+  //   - 같은 창에서 사용률은 단조 증가         → resets_at 이 같으면 remain 이 작은 쪽이 최신
+  //
+  // ※ 표시에는 병합값을 쓰지 않는다. 늘 최신값을 쓰면 한 세션의 사용량 변화가 유휴 세션
+  //   전부의 표시를 바꾸고, 그때마다 모든 탭에 출력이 나가 터미널 활동 표시가 폭발한다
+  //   (실측: 계정 사용량 1% 변화마다 10~12 세션이 동시에 갱신).
+  //   유휴 세션은 조용해야 하므로 자기 stdin 값을 그대로 쓰고, stdin 에 아예 없는 버킷만
+  //   캐시에서 빌려온다. 세션 간 값이 몇 % 어긋날 수 있지만 어느 한도가 걸리는지는 일치한다.
+  let sessionBar = bar(0, "한도: –", BAR.session);
+  const fresh = {};
+  for (const [key, label] of [["five_hour", "5h"], ["seven_day", "7d"]]) {
+    const b = d.rate_limits && d.rate_limits[key];
+    if (!b || b.used_percentage == null) continue;
+    fresh[label] = { label, remain: Math.max(0, 100 - Number(b.used_percentage)), resets_at: Number(b.resets_at) || 0 };
+  }
+  const prev = {};
+  for (const e of (Array.isArray(cache.limits) ? cache.limits : [])) {
+    // 리셋 시각이 지난 관측은 창이 이미 굴러가 무의미 → 버린다.
+    if (e && e.label && (!e.resets_at || e.resets_at * 1000 > now)) prev[e.label] = e;
+  }
+  // 캐시에 남길 병합값 — 7d 를 못 받는 세션이 빌려 쓸 수 있게.
+  const merged = [];
+  for (const label of ["5h", "7d"]) {
+    const a = prev[label], b = fresh[label];
+    const pick = !a ? b : !b ? a
+      : b.resets_at > a.resets_at ? b
+      : a.resets_at > b.resets_at ? a
+      : (b.remain < a.remain ? b : a);
+    if (pick) merged.push(pick);
+  }
+  if (merged.length && JSON.stringify(merged) !== JSON.stringify(cache.limits)) { cache.limits = merged; dirty = true; }
+  // 표시용 — 자기 stdin 우선, 없는 버킷만 캐시에서.
+  const cands = [];
+  for (const label of ["5h", "7d"]) {
+    const pick = fresh[label] || prev[label];
+    if (pick) cands.push(pick);
+  }
+  const five = cands.find((c) => c.label === "5h");
+  const seven = cands.find((c) => c.label === "7d");
+  if (five) {
+    // 수치는 언제나 5시간 한도만 쓴다. 주간으로 대체하면 남은 시간 단위가 일/날짜로
+    // 바뀌어 표기 형식이 갈린다. 주간 상황은 아래에서 바 색으로만 알린다.
+    const t = five;
+    // 주간 한도 신호(수치 대신 색): 10% 미만이면 노랑.
+    //
+    // 두 버킷의 남은 %를 비교하지 않는다. 주간은 7일치라 절대량이 훨씬 크고, API 가
+    // 주는 값은 utilization(비율)과 reset(시각)뿐이라 총량이 없어 절대량 비교가 불가능하다.
+    // 비율끼리 견주면 5h 89% / 7d 80% 처럼 둘 다 여유로운데도 주간이 "더 빠듯"으로 잡힌다.
+    const style = seven && seven.remain < 10 ? BAR.sessionWeek : BAR.session;
+    const mins = t.resets_at ? Math.max(0, Math.round((t.resets_at * 1000 - now) / 60000)) : null;
+    sessionBar = bar(t.remain, `세션: ${t.remain}%${mins != null ? `/${mins}m` : ""}`, style);
   }
   // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
   let contextBar = bar(0, "토큰: –", BAR.context);

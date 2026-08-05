@@ -283,17 +283,28 @@ function readStdin() {
     sessionBar = bar(t.remain, `세션: ${t.remain}%${mins != null ? `/${mins}m` : ""}`, style);
   }
   // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
+  //
+  // 분모는 명목 윈도우(context_window_size) 그대로 — 1M 모델이면 1M 으로 읽힌다.
+  // 다만 실제 autocompact 는 (윈도우 − 출력예약 20k − 버퍼 13k) 를 넘을 때 걸리므로
+  // 바가 0 이 되기 전에 압축이 터진다. 1M 에선 약 3%, 200k 에선 약 16% 남은 지점.
+  // 그 3%/16% 가 "곧 압축" 을 뜻하는 하한선이라고 보면 된다.
+  //
+  // stdin 의 remaining_percentage 는 output_tokens 를 사용량에서 빼므로 쓰지 않고,
+  // current_usage 에서 직접 합산한다.
   let contextBar = bar(0, "토큰: –", BAR.context);
   const cw = d.context_window;
   if (cw && cw.remaining_percentage != null) {
-    const r = Number(cw.remaining_percentage);
     const size = Number(cw.context_window_size) || 0;
     let used = 0;
     const u = cw.current_usage;
-    if (u && typeof u === "object") used = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
+    // output_tokens 도 다음 요청의 입력으로 되돌아오므로 사용량에 포함한다.
+    if (u && typeof u === "object") used = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) + (Number(u.output_tokens) || 0);
     else if (typeof u === "number") used = u;
-    const remTok = size ? (used ? Math.max(0, size - used) : Math.round(size * r / 100)) : null;
-    const txt = (remTok != null && size) ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
+    // current_usage 가 없으면 stdin 잔여율(원본 윈도우 기준)에서 사용량을 역산.
+    else if (size) used = Math.round(size * (100 - Number(cw.remaining_percentage)) / 100);
+    const r = size ? Math.max(0, Math.min(100, (size - used) / size * 100)) : Number(cw.remaining_percentage);
+    const remTok = size ? Math.max(0, size - used) : null;
+    const txt = remTok != null ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
     contextBar = bar(r, `토큰: ${txt}`, BAR.context);
     if (sid) { ctxCache[sid] = { r, txt, at: now }; dirty = true; }
   } else if (sid && ctxCache[sid]) {

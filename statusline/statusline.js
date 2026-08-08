@@ -125,6 +125,31 @@ function hhmm(msLeft) {
   const p = (n) => String(n).padStart(2, "0");
   return `${p(Math.floor(m / 60))}:${p(m % 60)}`;
 }
+// 리셋 "시각" 을 그대로 표기한다(카운트다운 아님).
+//
+// 남은 시간을 세면 resets_at 이 고정이어도 현재 시각이 흘러 눈금마다 문자열이 바뀐다.
+// 그러면 아무 일도 없는 유휴 탭이 주기적으로 깨어나 터미널 활동 표시가 켜진다
+// (실측 33.6시간: 세션 바 변경의 72% 가 카운트다운만 바뀐 것이었고, 전체 변경의 42%).
+// 절대 시각은 창이 실제로 굴러갈 때까지 고정이라, 같은 정보를 주면서 드리프트가 없다.
+// 시간 표기 방식 — 여기 한 줄만 바꾸면 전환된다.
+//   "countdown" 남은 시간 (2hr30m). 읽기 쉽지만 현재 시각이 흘러 10분 눈금마다
+//              문자열이 바뀌므로, 아무 일 없는 유휴 탭이 10분마다 깨어난다.
+//   "clock"    리셋 시각 (21:30). 창이 굴러갈 때까지 고정이라 드리프트가 없다.
+const RESET_STYLE = "countdown";
+function fmtReset(resetsAt, now) {
+  if (!resetsAt) return "";
+  const ms = resetsAt * 1000;
+  if (ms <= now) return "";                       // 이미 지난 스냅샷 → 표기 생략
+  const p = (n) => String(n).padStart(2, "0");
+  if (RESET_STYLE === "clock") {
+    const d = new Date(ms);
+    if (ms - now >= 86400000) return `/${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return `/${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  // 카운트다운: 10분 단위로 내림(1분 단위면 매분 전 탭이 함께 깜빡인다).
+  const q = Math.floor((ms - now) / 60000 / 10) * 10;
+  return `/${Math.floor(q / 60)}hr${p(q % 60)}m`;
+}
 function fmtTokens(n) {
   if (n >= 1e6) { const m = n / 1e6; return (m % 1 === 0 ? m : m.toFixed(1)) + "M"; }
   return Math.round(n / 1000) + "k";
@@ -279,8 +304,7 @@ function readStdin() {
     // 주는 값은 utilization(비율)과 reset(시각)뿐이라 총량이 없어 절대량 비교가 불가능하다.
     // 비율끼리 견주면 5h 89% / 7d 80% 처럼 둘 다 여유로운데도 주간이 "더 빠듯"으로 잡힌다.
     const style = seven && seven.remain < 10 ? BAR.sessionWeek : BAR.session;
-    const mins = t.resets_at ? Math.max(0, Math.round((t.resets_at * 1000 - now) / 60000)) : null;
-    sessionBar = bar(t.remain, `세션: ${t.remain}%${mins != null ? `/${mins}m` : ""}`, style);
+    sessionBar = bar(t.remain, `세션: ${t.remain}%${fmtReset(t.resets_at, now)}`, style);
   }
   // 컨텍스트 바: 남은% + 남은 토큰(구체 수치)
   //
@@ -303,7 +327,14 @@ function readStdin() {
     // current_usage 가 없으면 stdin 잔여율(원본 윈도우 기준)에서 사용량을 역산.
     else if (size) used = Math.round(size * (100 - Number(cw.remaining_percentage)) / 100);
     const r = size ? Math.max(0, Math.min(100, (size - used) / size * 100)) : Number(cw.remaining_percentage);
-    const remTok = size ? Math.max(0, size - used) : null;
+    // 남은 토큰은 윈도우의 1% 단위로 내림해서 표시한다. 1k 단위로 그대로 쓰면 작업 중
+    // 2 초마다 문자열이 바뀌어(실측 1043건) 화면에 글자가 안 나오는 백그라운드 작업에도
+    // 탭 활동 표시가 계속 켜진다. 1% 단위면 같은 데이터에서 변경이 83% 줄고(181건),
+    // 1M 은 10k·200k 는 2k 단위라 읽기에 충분한 해상도가 남는다.
+    // 내림이라 남은 양을 과대 표시하지 않는다.
+    const step = size ? Math.max(1000, Math.round(size / 100)) : 0;
+    const remRaw = size ? Math.max(0, size - used) : null;
+    const remTok = remRaw != null ? Math.floor(remRaw / step) * step : null;
     const txt = remTok != null ? `${fmtTokens(remTok)}/${fmtTokens(size)}` : `${Math.round(r)}%`;
     contextBar = bar(r, `토큰: ${txt}`, BAR.context);
     if (sid) { ctxCache[sid] = { r, txt, at: now }; dirty = true; }

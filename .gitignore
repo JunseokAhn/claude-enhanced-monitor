@@ -2,3 +2,5 @@
 *.lock
 notify-debug.log
 .cache.json
+.debug
+render.log*

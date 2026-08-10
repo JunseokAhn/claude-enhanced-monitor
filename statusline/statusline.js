@@ -194,6 +194,36 @@ function pruneCtx(ctx, now) {
   for (const k of left.slice(CTX_MAX)) delete ctx[k];
 }
 
+// ── 렌더 계측(임시 진단) ─────────────────────────────────────
+// statusline/.debug 파일이 있을 때만 동작. 렌더마다 한 줄 남긴다:
+//   시각 / 세션8 / 폭 / 전체해시 / 좌측해시 / 세션바 / 토큰바
+// 하네스는 출력이 직전과 같으면 상태를 갱신하지 않으므로(터미널 쓰기 없음),
+// 해시가 연속으로 바뀌는 세션 = 실제로 터미널에 출력이 나가는 세션이다.
+// iTerm2 활동 표시가 어느 세션에서 왜 뜨는지 확정하는 용도. 확인 후 제거할 것.
+const TRACE_FLAG = path.join(__dirname, ".debug");
+const TRACE_LOG = path.join(__dirname, "render.log");
+const TRACE_MAX = 5 * 1024 * 1024;
+function traceRender(d, line, parts) {
+  try {
+    const fs = require("fs");
+    if (!fs.existsSync(TRACE_FLAG)) return;
+    try { if (fs.statSync(TRACE_LOG).size > TRACE_MAX) return; } catch {}
+    const h = (s) => require("crypto").createHash("md5").update(s).digest("hex").slice(0, 8);
+    const plain = (s) => s.replace(STRIP, "").trim();
+    const t = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    fs.appendFileSync(TRACE_LOG, [
+      `${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`,
+      (d.session_id || "-").slice(0, 8),
+      parts.W,
+      h(line),                 // 전체 출력 — 이게 바뀌면 터미널에 쓰기가 발생
+      h(plain(parts.left)),    // 좌측(레포·브랜치·커밋)만
+      plain(parts.sessionBar),
+      plain(parts.contextBar),
+    ].join("\t") + "\n");
+  } catch {}
+}
+
 // ── git ──────────────────────────────────────────────────────
 function makeGit(cwd) {
   return (args) => {
@@ -370,6 +400,7 @@ function readStdin() {
   const line = align(left, right);
 
   if (dirty) { pruneCtx(ctxCache, now); writeCache(cache); }
+  traceRender(d, line, { left, sessionBar, contextBar, W });
 
   // reset(\e[0m)으로 감싸 SGR/배경색이 다음 렌더로 새지 않게(JediTerm 등 방어)
   const R = `${E}[0m`;

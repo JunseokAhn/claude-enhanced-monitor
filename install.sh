@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # claude-enhanced-monitor 설치
-#   ① statusline.js·알림 훅을 ~/.claude 아래에 심볼릭 링크
+#   ① statusline.js·알림 훅을 ~/.claude 아래에 복사
 #   ② 알림 앱 복제본 2개 생성 (응답 완료=배너 / 확인 필요=알림 스타일 분리용)
 #   ③ ~/.claude/settings.json 에 statusLine·hooks 를 병합 (기존 설정 보존)
+# 옵션:
+#   --link   복사 대신 심볼릭 링크 — 이 레포를 정본으로 두고 직접 고칠 때만.
+#            링크하면 캐시·로그가 레포 폴더 안에 생기고, 레포를 옮기면 상태줄이 죽는다.
 # 환경변수:
 #   CLAUDE_HOME               설정 위치        (기본 ~/.claude)
 #   NOTIFIER_APP_DIR          알림 앱 설치 위치 (기본 ~/Applications)
 #   NOTIFIER_BUNDLE_PREFIX    복제본 번들ID 앞부분 (기본 com.claude-enhanced-monitor)
 set -euo pipefail
+
+MODE=copy
+for arg in "$@"; do
+  case "$arg" in
+    --link) MODE=link ;;
+    -h|--help) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "모르는 옵션: $arg" >&2; exit 2 ;;
+  esac
+done
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOME_DIR="${CLAUDE_HOME:-$HOME/.claude}"
@@ -21,24 +33,36 @@ APP_ACTION="Claude 확인 필요"
 warn() { printf '  ⚠ %s\n' "$1"; }
 ok()   { printf '  ✓ %s\n' "$1"; }
 
-# ── ① 심링크 ────────────────────────────────────────────────
-link() { # link <src> <dst>
-  local src="$1" dst="$2"
-  if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-    warn "건너뜀 (실파일 존재 — 백업 후 재실행): $dst"; return
+# ── ① 파일 배치 ─────────────────────────────────────────────
+# 기본은 복사다. 심링크로 걸면 statusline.js 의 __dirname 이 레포를 가리켜
+# 캐시(.cache.json)·로그(render.log)가 레포 폴더 안에 쌓이고, 레포를 옮기거나
+# 지우면 상태줄과 알림이 통째로 죽는다.
+install_file() { # install_file <src> <dst>
+  local src="$1" dst="$2" rel="${2#"$HOME_DIR"/}"
+  if [ "$MODE" = link ]; then
+    if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+      warn "건너뜀 (실파일 존재 — 백업 후 재실행): $rel"; return
+    fi
+    ln -sfn "$src" "$dst"; ok "$rel (링크)"; return
   fi
-  ln -sfn "$src" "$dst"
-  ok "${dst#"$HOME_DIR"/}"
+  if [ -L "$dst" ]; then rm -f "$dst"          # 이전 설치의 심링크는 걷어낸다
+  elif [ -f "$dst" ]; then
+    cmp -s "$src" "$dst" && { ok "$rel (변경 없음)"; return; }
+    cp -p "$dst" "$dst.bak-$STAMP"
+    cp "$src" "$dst"; ok "$rel (갱신 — 이전 파일은 .bak-$STAMP)"; return
+  fi
+  cp "$src" "$dst"; ok "$rel"
 }
 
+STAMP="$(date +%Y%m%d%H%M%S)"
 mkdir -p "$HOME_DIR/statusline" "$HOME_DIR/hooks"
 
 echo "상태줄 → $HOME_DIR/statusline"
-link "$SRC/statusline/statusline.js" "$HOME_DIR/statusline/statusline.js"
+install_file "$SRC/statusline/statusline.js" "$HOME_DIR/statusline/statusline.js"
 
 echo "알림 훅 → $HOME_DIR/hooks"
 for f in "$SRC"/hooks/*.sh; do
-  link "$f" "$HOME_DIR/hooks/$(basename "$f")"
+  install_file "$f" "$HOME_DIR/hooks/$(basename "$f")"
 done
 
 # ── ② 알림 앱 복제본 ────────────────────────────────────────
@@ -78,15 +102,34 @@ clone_notifier() { # clone_notifier <표시이름> <번들ID 뒷부분>
   ok "$name.app ($BUNDLE_PREFIX.$id)"
 }
 
+# 복제본에는 실행파일이 통째로 들어가므로, 원본은 복제 시점에만 있으면 된다.
+ensure_notifier_app() {
+  NOTIFIER_APP="$(find_notifier_app || true)"
+  [ -n "$NOTIFIER_APP" ] && return 0
+  command -v brew >/dev/null 2>&1 || {
+    warn "terminal-notifier 가 없고 Homebrew 도 없습니다 — 알림이 뜨지 않습니다"
+    echo "     설치: https://github.com/julienXX/terminal-notifier 에서 .app 을 받아 /Applications 에 두고 재실행"
+    return 1
+  }
+  if [ -t 0 ]; then
+    printf '  · terminal-notifier 가 없습니다. brew 로 설치할까요? [Y/n] '
+    read -r a; case "$a" in [Nn]*) warn "건너뜀 — 알림이 뜨지 않습니다"; return 1 ;; esac
+  else
+    warn "terminal-notifier 없음 — 비대화형이라 설치를 건너뜁니다.  brew install terminal-notifier"
+    return 1
+  fi
+  brew install terminal-notifier || { warn "brew install 실패"; return 1; }
+  NOTIFIER_APP="$(find_notifier_app || true)"
+  [ -n "$NOTIFIER_APP" ]
+}
+
 echo "알림 앱 → $APP_DIR"
-if ! command -v terminal-notifier >/dev/null 2>&1; then
-  warn "terminal-notifier 없음 — 알림이 뜨지 않습니다.  brew install terminal-notifier"
-elif NOTIFIER_APP="$(find_notifier_app)"; then
+if ensure_notifier_app; then
   mkdir -p "$APP_DIR"
   clone_notifier "$APP_DONE"   "notify-done"
   clone_notifier "$APP_ACTION" "notify-action"
 else
-  warn "terminal-notifier.app 을 못 찾음 — 알림은 뜨지만 배너/알림 스타일 구분은 없습니다"
+  warn "복제본 없음 — 배너/알림 스타일 구분이 없습니다(알림 자체도 terminal-notifier 가 있어야 뜹니다)"
 fi
 
 # ── ③ settings.json 병합 ────────────────────────────────────

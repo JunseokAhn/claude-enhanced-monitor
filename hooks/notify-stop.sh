@@ -111,8 +111,9 @@ group="${session:-$cwd}"
 # --- ① 로컬 알림 (터미널별 클릭 동작) ---
 # macOS 알림 스타일(배너=잠깐/알림=계속 유지)은 앱(번들ID) 단위 설정이라, 유형별로 다른
 # 스타일을 주려면 notifier 자체를 분리해야 한다. ~/Applications 의 terminal-notifier 복제본 2개:
-#   Claude 확인 필요.app (com.guru.claude-notify-action) → 권한/질문/입력대기 = '알림'으로 설정
-#   Claude 응답 완료.app (com.guru.claude-notify-done)   → 응답 완료          = '배너'로 설정
+#   Claude 확인 필요.app → 권한/질문/입력대기 = 시스템 설정에서 '알림'으로 지정
+#   Claude 응답 완료.app → 응답 완료          = 시스템 설정에서 '배너'로 지정
+# 복제본은 install.sh 가 만든다(번들ID 만 서로 다르게). 앱 이름을 바꾸려면 양쪽을 같이 고칠 것.
 # 둘 중 하나라도 없으면 기존 terminal-notifier 하나로 폴백(= 스타일 구분 없음).
 TN_ACTION="$HOME/Applications/Claude 확인 필요.app/Contents/MacOS/terminal-notifier"
 TN_DONE="$HOME/Applications/Claude 응답 완료.app/Contents/MacOS/terminal-notifier"

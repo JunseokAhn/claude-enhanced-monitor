@@ -53,7 +53,7 @@ cd claude-enhanced-monitor
 
 install.sh 가 하는 일:
 
-1. `statusline/statusline.js` 와 `hooks/*.sh` 를 `~/.claude/` 아래에 **복사** — 레포와 무관하게 동작한다
+1. `statusline/statusline.js` 와 `hooks/*.sh` 를 `~/.claude/` 아래에 **복사** — 설치 뒤에는 레포가 없어도 동작한다
 2. `terminal-notifier.app` 을 `~/Applications` 에 **두 벌 복제** — 번들ID 만 달라서 알림 스타일을 유형별로 나눌 수 있다
 3. `~/.claude/settings.json` 에 `statusLine`·`hooks` 를 **병합** — 기존 설정은 그대로 두고 없는 것만 넣는다
 
@@ -66,9 +66,8 @@ install.sh 가 하는 일:
 `Claude 확인 필요` 는 **알림** 으로 지정한다. 알림 스타일은 앱 소유자가 아니라 사용자가 정하는
 값이라 스크립트가 대신 바꿀 수 없다. 이걸 안 하면 두 앱이 같은 스타일로 뜰 뿐 동작은 정상이다.
 
-| 옵션·환경변수 | 기본값 |
+| 환경변수 | 기본값 |
 | --- | --- |
-| `--link` | 복사 대신 심링크. **이 레포를 정본으로 두고 직접 고칠 때만** — 링크하면 캐시·로그가 레포 폴더에 쌓이고 레포를 옮기면 죽는다 |
 | `CLAUDE_HOME` | `~/.claude` |
 | `NOTIFIER_APP_DIR` | `~/Applications` |
 | `NOTIFIER_BUNDLE_PREFIX` | `com.claude-enhanced-monitor` |

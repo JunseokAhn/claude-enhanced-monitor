@@ -3,19 +3,14 @@
 #   ① statusline.js·알림 훅을 ~/.claude 아래에 복사
 #   ② 알림 앱 복제본 2개 생성 (응답 완료=배너 / 확인 필요=알림 스타일 분리용)
 #   ③ ~/.claude/settings.json 에 statusLine·hooks 를 병합 (기존 설정 보존)
-# 옵션:
-#   --link   복사 대신 심볼릭 링크 — 이 레포를 정본으로 두고 직접 고칠 때만.
-#            링크하면 캐시·로그가 레포 폴더 안에 생기고, 레포를 옮기면 상태줄이 죽는다.
 # 환경변수:
 #   CLAUDE_HOME               설정 위치        (기본 ~/.claude)
 #   NOTIFIER_APP_DIR          알림 앱 설치 위치 (기본 ~/Applications)
 #   NOTIFIER_BUNDLE_PREFIX    복제본 번들ID 앞부분 (기본 com.claude-enhanced-monitor)
 set -euo pipefail
 
-MODE=copy
 for arg in "$@"; do
   case "$arg" in
-    --link) MODE=link ;;
     -h|--help) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "모르는 옵션: $arg" >&2; exit 2 ;;
   esac
@@ -34,18 +29,11 @@ warn() { printf '  ⚠ %s\n' "$1"; }
 ok()   { printf '  ✓ %s\n' "$1"; }
 
 # ── ① 파일 배치 ─────────────────────────────────────────────
-# 기본은 복사다. 심링크로 걸면 statusline.js 의 __dirname 이 레포를 가리켜
-# 캐시(.cache.json)·로그(render.log)가 레포 폴더 안에 쌓이고, 레포를 옮기거나
-# 지우면 상태줄과 알림이 통째로 죽는다.
+# 복사한다. 심링크는 쓰지 않는다 — statusline.js 의 __dirname 이 레포를 가리켜
+# 캐시·로그가 레포 폴더에 쌓이고, 레포를 옮기거나 지우면 상태줄과 알림이 통째로 죽는다.
 install_file() { # install_file <src> <dst>
   local src="$1" dst="$2" rel="${2#"$HOME_DIR"/}"
-  if [ "$MODE" = link ]; then
-    if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-      warn "건너뜀 (실파일 존재 — 백업 후 재실행): $rel"; return
-    fi
-    ln -sfn "$src" "$dst"; ok "$rel (링크)"; return
-  fi
-  if [ -L "$dst" ]; then rm -f "$dst"          # 이전 설치의 심링크는 걷어낸다
+  if [ -L "$dst" ]; then rm -f "$dst"          # 이전 버전이 걸어둔 심링크는 걷어낸다
   elif [ -f "$dst" ]; then
     cmp -s "$src" "$dst" && { ok "$rel (변경 없음)"; return; }
     cp -p "$dst" "$dst.bak-$STAMP"

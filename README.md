@@ -53,25 +53,29 @@ cd claude-enhanced-monitor
 
 install.sh 가 하는 일:
 
-1. `statusline/statusline.js` 와 `hooks/*.sh` 를 `~/.claude/` 아래에 **심링크** — 기존 실파일은 안 덮는다
-2. `terminal-notifier.app` 를 `~/Applications` 에 **두 벌 복제** — 번들ID 만 다르게 해서 알림 스타일을 유형별로 나눌 수 있게
-3. `~/.claude/settings.json` 에 `statusLine`·`hooks` 를 **병합** — 기존 설정은 그대로 두고 없는 것만 넣는다(원본은 `.bak-*` 로 백업)
+1. `statusline/statusline.js` 와 `hooks/*.sh` 를 `~/.claude/` 아래에 **복사** — 레포와 무관하게 동작한다
+2. `terminal-notifier.app` 을 `~/Applications` 에 **두 벌 복제** — 번들ID 만 달라서 알림 스타일을 유형별로 나눌 수 있다
+3. `~/.claude/settings.json` 에 `statusLine`·`hooks` 를 **병합** — 기존 설정은 그대로 두고 없는 것만 넣는다
 
-여러 번 돌려도 안전하다. 이미 있는 앱은 건너뛰고, 이미 걸린 훅은 다시 넣지 않는다.
-`jq` 가 없거나 `settings.json` 이 깨져 있으면 병합 대신 붙여넣을 블록을 출력한다.
+여러 번 돌려도 안전하다. 내용이 같으면 건너뛰고, 다르면 이전 파일을 `.bak-<시각>` 으로 남기고 갱신한다.
+이미 있는 앱과 이미 걸린 훅은 다시 만들지 않는다.
+`terminal-notifier` 가 없으면 `brew` 로 설치할지 묻고, `jq` 가 없거나 `settings.json` 이 깨져 있으면
+병합 대신 붙여넣을 블록을 출력한다.
 
 **설치 후 한 번은 손으로** — *시스템 설정 > 알림* 에서 `Claude 응답 완료` 는 **배너**,
-`Claude 확인 필요` 는 **알림** 으로 지정한다. 이 스타일만은 API 로 못 바꾼다.
+`Claude 확인 필요` 는 **알림** 으로 지정한다. 알림 스타일은 앱 소유자가 아니라 사용자가 정하는
+값이라 스크립트가 대신 바꿀 수 없다. 이걸 안 하면 두 앱이 같은 스타일로 뜰 뿐 동작은 정상이다.
 
-| 환경변수 | 기본값 |
+| 옵션·환경변수 | 기본값 |
 | --- | --- |
+| `--link` | 복사 대신 심링크. **이 레포를 정본으로 두고 직접 고칠 때만** — 링크하면 캐시·로그가 레포 폴더에 쌓이고 레포를 옮기면 죽는다 |
 | `CLAUDE_HOME` | `~/.claude` |
 | `NOTIFIER_APP_DIR` | `~/Applications` |
 | `NOTIFIER_BUNDLE_PREFIX` | `com.claude-enhanced-monitor` |
 
 ## 비고
 
-- `brew install terminal-notifier` 필요 — 없으면 알림이 뜨지 않는다(상태줄은 정상 동작).
+- `terminal-notifier` 필요 — 없으면 알림이 뜨지 않는다(상태줄은 정상 동작). install.sh 가 `brew` 로 설치를 제안한다.
 - iTerm 탭 이름을 제목에 쓰려면 *시스템 설정 > 개인정보 보호 및 보안 > 자동화* 에서 터미널의 iTerm 제어를 허용해야 한다. 거부해도 레포명으로 폴백한다.
 - 알림 앱 복제본이 없으면 알림은 그대로 뜨지만 배너/알림 스타일 구분만 사라진다(`terminal-notifier` 하나로 폴백).
 - `jq` 가 있으면 `settings.json` 을 자동 병합한다. macOS 15 기준 `/usr/bin/jq` 로 기본 탑재.

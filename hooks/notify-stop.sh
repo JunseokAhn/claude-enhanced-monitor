@@ -2,14 +2,19 @@
 # Claude Code 알림 훅 (Stop + Notification 공용)
 #   usage: notify-stop.sh [done|waiting]
 #   stdin: JSON { session_id, cwd, message, transcript_path, ... }
-#   ① 로컬 알림(클릭→세션 포커스)  ② Discord 리스트 누적
+#   ① 로컬 알림(macOS: 클릭→세션 포커스 / WSL: Windows 토스트)  ② Discord 리스트 누적
 
 MODE="${1:-done}"
 HOOKS_DIR="$HOME/.claude/hooks"
 input="$(cat)"
+PY="$(command -v python3 || echo /usr/bin/python3)"
+
+# WSL 이면 커널 문자열에 microsoft 가 들어 있다 → 알림을 Windows 토스트로 띄운다
+IS_WSL=0
+grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && IS_WSL=1
 
 read_json() {
-  printf '%s' "$input" | /usr/bin/python3 -c "import sys,json
+  printf '%s' "$input" | "$PY" -c "import sys,json
 try: print(json.load(sys.stdin).get('$1',''))
 except: pass" 2>/dev/null
 }
@@ -51,6 +56,8 @@ elif [ "$TERMINAL_EMULATOR" = "JetBrains-JediTerm" ] || [ "$__CFBundleIdentifier
   term="IntelliJ"
 elif [ "$TERM_PROGRAM" = "Apple_Terminal" ]; then
   term="Terminal"
+elif [ -n "$WT_SESSION" ]; then
+  term="Windows Terminal"
 else
   term="${TERM_PROGRAM:-terminal}"
 fi
@@ -82,20 +89,20 @@ case "$MODE" in
     # "…permission to use <Tool>" 처럼 도구명이 있으면 = 실제 도구 권한 게이트
     tool="$(printf '%s' "$note" | sed -n 's/.*[Pp]ermission to use \([A-Za-z0-9_.-]\{1,\}\).*/\1/p')"
     if [ -n "$tool" ]; then
-      icon="🔐"; state="권한 필요"; snd="Funk"; detail="권한: ${tool}"; kind="action"
+      icon="🔐"; state="권한 필요"; snd="Funk"; wsnd="Reminder"; detail="권한: ${tool}"; kind="action"
     elif printf '%s' "$note" | grep -qiE 'permission|권한|승인|approve'; then
       # 도구명 없는 "needs your permission" = AskUserQuestion(질문/선택 박스) → 턴 열림, 항상 알림
-      icon="❓"; state="질문/선택"; snd="Ping"; detail=""; kind="action"
+      icon="❓"; state="질문/선택"; snd="Ping"; wsnd="IM"; detail=""; kind="action"
     elif [ -f "$donemark" ]; then
       # 유휴 입력대기 + 직전 응답완료 마커 = 턴이 이미 끝난 뒤의 유휴 → 중복 → 억제
       exit 0
     else
       # 마커 없음 = 턴이 열린 채 그 외 대기 → 알림 유지
-      icon="💬"; state="입력 대기"; snd="default"; detail=""; kind="action"
+      icon="💬"; state="입력 대기"; snd="default"; wsnd="Mail"; detail=""; kind="action"
     fi
     ;;
   *)  # done (응답 완료)
-    icon="✅"; state="응답 완료"; snd="Glass"; detail=""; kind="done"
+    icon="✅"; state="응답 완료"; snd="Glass"; wsnd="Default"; detail=""; kind="done"
     : > "$donemark"   # 턴 종료 마커 — 이후 유휴 입력대기를 중복으로 판정
     ;;
 esac
@@ -108,16 +115,40 @@ subtitle="${branch}"                           # 브랜치 (있으면)
 # (한 세션에서 완료·대기가 동시에 쌓이지 않도록). 멀티세션은 session_id 로 여전히 분리.
 group="${session:-$cwd}"
 
-# --- ① 로컬 알림 (터미널별 클릭 동작) ---
+# --- ①-WSL 로컬 알림: powershell.exe 로 Windows 토스트 ---
+# 같은 세션 키(tag)로 덮어써 세션당 알림 하나만 남긴다. 확인 필요는 닫을 때까지 남는 reminder 토스트.
+# powershell.exe 는 뜨는 데 1초 가까이 걸려 훅이 Claude 를 붙잡지 않도록 백그라운드로 보낸다.
+# 클릭해도 터미널로 돌아가지는 않는다 — Windows Terminal 은 바깥에서 특정 탭을 지목할 방법이 없다.
+if [ "$IS_WSL" = 1 ]; then
+  ps="$(command -v powershell.exe || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)"
+  ps1="$HOOKS_DIR/notify-toast.ps1"
+  if [ -x "$ps" ] && [ -f "$ps1" ]; then
+    [ "$kind" = "done" ] && persist=false || persist=true
+    payload="$("$PY" -c 'import json,sys,base64
+t,st,m,snd,tag,per=sys.argv[1:]
+d={"title":t,"subtitle":st,"message":m,"sound":snd,"tag":tag,"persist":per=="true"}
+print(base64.b64encode(json.dumps(d,ensure_ascii=False).encode()).decode())' \
+      "$title" "$subtitle" "$msg" "$wsnd" "$mkey" "$persist")"
+    winps1="$(wslpath -w "$ps1")"
+    # Windows 프로그램은 WSL 경로(UNC)에서 시작하면 경고를 내므로 C: 에서 띄운다
+    ( cd /mnt/c 2>/dev/null; "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+        -File "$winps1" "$payload" ) >/dev/null 2>&1 </dev/null &
+  fi
+fi
+
+# --- ① 로컬 알림 (macOS, 터미널별 클릭 동작) ---
 # macOS 알림 스타일(배너=잠깐/알림=계속 유지)은 앱(번들ID) 단위 설정이라, 유형별로 다른
 # 스타일을 주려면 notifier 자체를 분리해야 한다. ~/Applications 의 terminal-notifier 복제본 2개:
 #   Claude 확인 필요.app → 권한/질문/입력대기 = 시스템 설정에서 '알림'으로 지정
 #   Claude 응답 완료.app → 응답 완료          = 시스템 설정에서 '배너'로 지정
 # 복제본은 install.sh 가 만든다(번들ID 만 서로 다르게). 앱 이름을 바꾸려면 양쪽을 같이 고칠 것.
 # 둘 중 하나라도 없으면 기존 terminal-notifier 하나로 폴백(= 스타일 구분 없음).
+[ "$IS_WSL" = 1 ] && tn_skip=1
 TN_ACTION="$HOME/Applications/Claude 확인 필요.app/Contents/MacOS/terminal-notifier"
 TN_DONE="$HOME/Applications/Claude 응답 완료.app/Contents/MacOS/terminal-notifier"
-if [ -x "$TN_ACTION" ] && [ -x "$TN_DONE" ]; then
+if [ -n "$tn_skip" ]; then
+  tn=""
+elif [ -x "$TN_ACTION" ] && [ -x "$TN_DONE" ]; then
   if [ "$kind" = "done" ]; then tn="$TN_DONE"; else tn="$TN_ACTION"; fi
 elif command -v terminal-notifier >/dev/null 2>&1; then
   tn="$(command -v terminal-notifier)"; TN_ACTION=""; TN_DONE=""
@@ -154,7 +185,7 @@ if [ -f "$hook_file" ]; then
   extra=""
   [ "$MODE" = "waiting" ] && [ -n "$note" ] && extra=" — ${note}"
   content="${icon} **${ident}**${branch:+ · \`${branch}\`} · ${state} · ${when}${extra}"
-  payload="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
+  payload="$("$PY" -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$content")"
   curl -s -X POST -H 'Content-Type: application/json' -d "$payload" "$url" >/dev/null 2>&1
 fi
 

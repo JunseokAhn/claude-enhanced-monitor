@@ -1,7 +1,8 @@
 # claude-enhanced-monitor
 
 [Claude Code](https://claude.com/claude-code) 를 여러 세션 띄워놓고 쓸 때
-**지금 무슨 상태인지** 알려주는 상태줄 + 알림 훅. macOS 전용, 의존성은 `terminal-notifier` 하나.
+**지금 무슨 상태인지** 알려주는 상태줄 + 알림 훅. macOS 와 Windows WSL 에서 동작한다.
+macOS 는 `terminal-notifier`, WSL 은 Windows 기본 `powershell.exe` 로 알림을 띄운다.
 
 ## 상태줄
 
@@ -43,6 +44,24 @@ myrepo  fix/42-notify  fix(notify): 대기 사유를 …  ▓▓▓ 세션: 62%/
 - **중복 억제** — 응답 완료 직후 따라오는 유휴 입력대기는 세션별 마커로 걸러낸다
 - `~/.claude/discord-webhook.txt` 에 웹훅 URL 을 넣으면 Discord 채널에도 같은 줄이 쌓인다
 
+### WSL (Windows)
+
+WSL 안에서 돌리면(`/proc/sys/kernel/osrelease` 에 `microsoft`) 알림을 Windows 토스트로 띄운다.
+판별·중복 억제·Discord 는 macOS 와 같고, 화면에 띄우는 부분만 다르다.
+
+| 항목 | macOS | WSL |
+| --- | --- | --- |
+| 알림 도구 | `terminal-notifier` 복제본 2개 | `powershell.exe` + `hooks/notify-toast.ps1` |
+| 응답 완료 / 확인 필요 구분 | 앱별 배너·알림 스타일 | 잠깐 뜨는 토스트 / 닫을 때까지 남는 reminder 토스트 |
+| 소리 | Glass · Funk · Ping · default | Notification.Default · Reminder · IM · Mail |
+| 세션당 알림 하나 | `-group` | 토스트 `Tag` |
+| 클릭 | 그 세션으로 복귀 | 닫기만 함 — Windows Terminal 은 바깥에서 특정 탭을 지목할 방법이 없음 |
+| 제목 | iTerm 탭 이름, 없으면 레포명 | 레포명 |
+
+- 알림 센터에는 `Windows PowerShell` 이름으로 뜬다 — 따로 등록한 앱 ID 가 없어서다
+- `powershell.exe` 는 뜨는 데 1초 가까이 걸려 백그라운드로 띄운다 → 훅은 바로 끝난다
+- WSL interop 이 꺼져 있으면(`/etc/wsl.conf` 의 `[interop]`) 토스트가 뜨지 않는다
+
 ## 설치
 
 ```
@@ -51,10 +70,11 @@ cd claude-enhanced-monitor
 ./install.sh
 ```
 
-install.sh 가 하는 일:
+macOS·WSL 모두 같은 명령이다. install.sh 가 하는 일:
 
 1. `statusline/statusline.js` 와 `hooks/*.sh` 를 `~/.claude/` 아래에 **복사** — 설치 뒤에는 레포가 없어도 동작한다
 2. `terminal-notifier.app` 을 `~/Applications` 에 **두 벌 복제** — 번들ID 만 달라서 알림 스타일을 유형별로 나눌 수 있다
+   (WSL 에서는 복제 대신 `notify-toast.ps1` 을 복사하고 `powershell.exe` 가 실행되는지만 확인)
 3. `~/.claude/settings.json` 에 `statusLine`·`hooks` 를 **병합** — 기존 설정은 그대로 두고 없는 것만 넣는다
 
 여러 번 돌려도 안전하다. 내용이 같으면 건너뛰고, 다르면 이전 파일을 `.bak-<시각>` 으로 남기고 갱신한다.
@@ -62,7 +82,7 @@ install.sh 가 하는 일:
 `terminal-notifier` 가 없으면 `brew` 로 설치할지 묻고, `jq` 가 없거나 `settings.json` 이 깨져 있으면
 병합 대신 붙여넣을 블록을 출력한다.
 
-**설치 후 한 번은 손으로** — *시스템 설정 > 알림* 에서 `Claude 응답 완료` 는 **배너**,
+**설치 후 한 번은 손으로 (macOS)** — *시스템 설정 > 알림* 에서 `Claude 응답 완료` 는 **배너**,
 `Claude 확인 필요` 는 **알림** 으로 지정한다. 알림 스타일은 앱 소유자가 아니라 사용자가 정하는
 값이라 스크립트가 대신 바꿀 수 없다. 이걸 안 하면 두 앱이 같은 스타일로 뜰 뿐 동작은 정상이다.
 
@@ -77,6 +97,6 @@ install.sh 가 하는 일:
 - `terminal-notifier` 필요 — 없으면 알림이 뜨지 않는다(상태줄은 정상 동작). install.sh 가 `brew` 로 설치를 제안한다.
 - iTerm 탭 이름을 제목에 쓰려면 *시스템 설정 > 개인정보 보호 및 보안 > 자동화* 에서 터미널의 iTerm 제어를 허용해야 한다. 거부해도 레포명으로 폴백한다.
 - 알림 앱 복제본이 없으면 알림은 그대로 뜨지만 배너/알림 스타일 구분만 사라진다(`terminal-notifier` 하나로 폴백).
-- `jq` 가 있으면 `settings.json` 을 자동 병합한다. macOS 15 기준 `/usr/bin/jq` 로 기본 탑재.
+- `jq` 가 있으면 `settings.json` 을 자동 병합한다. macOS 15 기준 `/usr/bin/jq` 로 기본 탑재, WSL 은 `sudo apt install jq`.
 - `brew install coreutils` 로 `gtimeout` 이 있으면 세션 이름 조회에 3초 제한이 걸린다.
 - `~/.claude/notify-debug` 파일을 만들어두면 훅이 받은 메시지가 `notify-debug.log` 에 쌓인다.

@@ -2,6 +2,7 @@
 # claude-enhanced-monitor 설치
 #   ① statusline.js·알림 훅을 ~/.claude 아래에 복사
 #   ② 알림 앱 복제본 2개 생성 (응답 완료=배너 / 확인 필요=알림 스타일 분리용)
+#      WSL 에서는 앱 대신 powershell.exe 로 Windows 토스트를 띄우므로 그 실행 가능 여부만 확인
 #   ③ ~/.claude/settings.json 에 statusLine·hooks 를 병합 (기존 설정 보존)
 # 환경변수:
 #   CLAUDE_HOME               설정 위치        (기본 ~/.claude)
@@ -24,6 +25,9 @@ BUNDLE_PREFIX="${NOTIFIER_BUNDLE_PREFIX:-com.claude-enhanced-monitor}"
 # 알림 앱 이름은 notify-stop.sh 가 찾는 경로와 같아야 한다 — 바꾸려면 양쪽을 같이 고칠 것.
 APP_DONE="Claude 응답 완료"
 APP_ACTION="Claude 확인 필요"
+
+IS_WSL=0
+grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && IS_WSL=1
 
 warn() { printf '  ⚠ %s\n' "$1"; }
 ok()   { printf '  ✓ %s\n' "$1"; }
@@ -52,6 +56,7 @@ echo "알림 훅 → $HOME_DIR/hooks"
 for f in "$SRC"/hooks/*.sh; do
   install_file "$f" "$HOME_DIR/hooks/$(basename "$f")"
 done
+[ "$IS_WSL" = 1 ] && install_file "$SRC/hooks/notify-toast.ps1" "$HOME_DIR/hooks/notify-toast.ps1"
 
 # ── ② 알림 앱 복제본 ────────────────────────────────────────
 # macOS 알림 스타일(배너=잠깐 / 알림=계속 유지)은 앱 번들ID 단위 설정이라,
@@ -111,6 +116,16 @@ ensure_notifier_app() {
   [ -n "$NOTIFIER_APP" ]
 }
 
+if [ "$IS_WSL" = 1 ]; then
+  echo "알림 → Windows 토스트 (powershell.exe)"
+  PS="$(command -v powershell.exe || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)"
+  if [ -x "$PS" ]; then ok "powershell.exe: $PS"
+  else warn "powershell.exe 를 찾지 못함 — WSL interop 이 꺼져 있으면 토스트가 뜨지 않습니다(/etc/wsl.conf 의 [interop])"
+  fi
+  command -v wslpath >/dev/null 2>&1 || warn "wslpath 없음 — 토스트 스크립트 경로를 Windows 경로로 바꾸지 못합니다"
+elif [ "$(uname -s)" != Darwin ]; then
+  warn "macOS·WSL 이 아님 — 로컬 알림은 건너뜁니다(Discord 웹훅·상태줄은 동작)"
+else
 echo "알림 앱 → $APP_DIR"
 if ensure_notifier_app; then
   mkdir -p "$APP_DIR"
@@ -118,6 +133,7 @@ if ensure_notifier_app; then
   clone_notifier "$APP_ACTION" "notify-action"
 else
   warn "복제본 없음 — 배너/알림 스타일 구분이 없습니다(알림 자체도 terminal-notifier 가 있어야 뜹니다)"
+fi
 fi
 
 # ── ③ settings.json 병합 ────────────────────────────────────
@@ -127,7 +143,7 @@ HOOK="$HOME_DIR/hooks/notify-stop.sh"
 
 echo "설정 → $SETTINGS"
 if ! command -v jq >/dev/null 2>&1; then
-  warn "jq 없음 — settings.json 은 아래 블록을 직접 붙여넣으세요"
+  warn "jq 없음 — settings.json 은 아래 블록을 직접 붙여넣으세요 (설치: brew install jq / sudo apt install jq)"
   MANUAL=1
 else
   [ -f "$SETTINGS" ] || echo '{}' > "$SETTINGS"
@@ -166,6 +182,18 @@ if [ "${MANUAL:-0}" = 1 ]; then
     "UserPromptSubmit": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "$HOOK reset"   }] }]
   }
 JSON
+fi
+
+if [ "$IS_WSL" = 1 ]; then
+cat <<EOM
+
+완료.
+
+· 응답 완료는 잠깐 뜨는 토스트, 확인 필요는 닫을 때까지 남는 토스트로 뜹니다
+· 토스트가 안 보이면 Windows 설정 > 시스템 > 알림 에서 "Windows PowerShell" 알림과 방해 금지 모드를 확인
+· Discord 로도 받으려면 ${HOME_DIR}/discord-webhook.txt 에 웹훅 URL 한 줄
+EOM
+exit 0
 fi
 
 cat <<EOM
